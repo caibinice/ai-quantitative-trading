@@ -187,6 +187,8 @@ def review_evidence(evidence: dict) -> dict:
                 "next_experiments:[string]}。每条claim必须引用输入中已有的证据ID。"
                 "最多6条claim、5条实验建议。明确区分历史拟合、AI消融和前瞻验证。"
                 "原始指标由系统展示，解读避免复述未经计算的新数值。"
+                "traded_sessions 是发生成交的交易日数量，filled_orders 是成交委托数量，"
+                "二者不是同一口径，勿把交易日数量写成交易笔数。"
             )}, {"role": "user", "content": json.dumps(evidence, ensure_ascii=False)}]}
     if settings.llm_thinking_enabled:
         body.update(thinking={"type": "enabled"}, reasoning_effort=settings.llm_reasoning_effort)

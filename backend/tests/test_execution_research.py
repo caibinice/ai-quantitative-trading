@@ -351,6 +351,9 @@ def test_buy_order_respects_position_budget_after_opening_gap():
     snapshot["bars"]["000001"][10].update(open=10.9, close=10.9)
     first = simulate_execution(snapshot, request)["orders"][0]
     assert first["filled"] * first["price"] <= 30_000
+    metrics = simulate_execution(snapshot, request)["metrics"]
+    assert "trade_count" not in metrics
+    assert metrics["traded_sessions"] <= metrics["filled_orders"]
 
 
 def test_future_changes_do_not_affect_earlier_order_ledger():

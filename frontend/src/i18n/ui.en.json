@@ -681,5 +681,6 @@
   "未带入执行规则尚未覆盖的品种：": "Excluded instruments with unsupported execution rules: ",
   "请填写受支持的六位股票代码": "Enter supported six-digit stock codes",
   "行情超出权威涨跌停范围": "OHLC outside authoritative price limits",
-  "期末持仓缺少当日行情，估值需人工核验": "Ending holdings have stale marks; verify valuations manually"
+  "期末持仓缺少当日行情，估值需人工核验": "Ending holdings have stale marks; verify valuations manually",
+  "冻结实验参数": "Frozen experiment parameters"
 }

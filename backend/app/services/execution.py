@@ -185,6 +185,9 @@ def simulate_execution(snapshot: dict, request: PracticeRequest, *, use_sentimen
     performance["metrics"]["annualized_return"] = round(
         (1 + total_return) ** (252 / len(dates)) - 1, 6
     ) if total_return > -1 else -1.0
+    # The shared teaching metric counts DAYS with turnover, not individual fills.
+    # Give the model an unambiguous name instead of describing 10 days as 10 trades.
+    performance["metrics"]["traded_sessions"] = performance["metrics"].pop("trade_count")
     rejects = Counter(order["reason"] for order in orders if order["status"] != "filled")
     performance["metrics"].update(
         filled_orders=sum(order["filled"] > 0 for order in orders),

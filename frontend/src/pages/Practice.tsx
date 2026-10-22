@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react'
 import { api, apiUrl, formatNumber, formatPercent } from '../api'
 import { PageHeader } from '../components/PageHeader'
 import { ErrorPanel, Loading } from '../components/StatePanel'
-import { beijingDateInput } from '../dateTime'
+import { beijingDateInput, formatBeijingDateTime } from '../dateTime'
 import { tr } from '../i18n'
 import type { ExecutionCoverage, ExecutionPolicy, PracticeRun } from '../practiceTypes'
 import { chartPalette, useTheme } from '../theme-context'
@@ -229,12 +229,13 @@ export function Practice() {
           <a className="button secondary" href={apiUrl(`/practice/runs/${selected.id}/snapshot`)} download><Download size={15} />{tr('导出冻结快照')}</a>
         </div>
         <p className="practice-note">SHA-256 · <code>{selected.snapshot_hash}</code></p>
+        <details><summary>{tr('冻结实验参数')}</summary><pre>{JSON.stringify(selected.request, null, 2)}</pre></details>
         <label className="field"><span>{tr('回放游标（只显示已保存的节点，不重跑模型或工具）')}</span><input type="range" min={0} max={selected.events?.length || 1} value={Math.min(cursor, selected.events?.length ?? 0)} onChange={(event) => setCursor(Number(event.target.value))} /></label>
         <div className="practice-nodes">{nodes.map((node) => {
           const event = visibleEvents.find((item) => item.node === node)
           return <div key={node} className={`practice-node ${event?.status ?? ''}`}><strong>{tr(nodeNames[node])}</strong><small>{event ? `${statusName(event.status)} · ${event.duration_ms ?? '…'} ms` : tr('未执行')}</small></div>
         })}</div>
-        {visibleEvents.map((event) => <details key={event.seq}><summary>{event.seq}. {tr(nodeNames[event.node] ?? event.node)} · {event.started_at}</summary><pre>{JSON.stringify(event.output ?? { status: event.status, error: event.error }, null, 2)}</pre></details>)}
+        {visibleEvents.map((event) => <details key={event.seq}><summary>{event.seq}. {tr(nodeNames[event.node] ?? event.node)} · {formatBeijingDateTime(event.started_at)}</summary><pre>{JSON.stringify(event.output ?? { status: event.status, error: event.error }, null, 2)}</pre></details>)}
         <p className="practice-note">{tr('回放仅改变节点证据视图；下方结果始终是该实验的最终快照。')}</p>
       </section>
       {quality && <section className="panel practice-gate">
