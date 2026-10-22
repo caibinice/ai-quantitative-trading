@@ -1,13 +1,15 @@
 from __future__ import annotations
 
+import re
 from datetime import date, datetime
 
-from pydantic import BaseModel, Field, field_serializer, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_validator
 
 from app.core.time import beijing_iso, utc_iso
 
 
 class StrategyParameters(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
     momentum_window: int = Field(default=20, ge=5, le=250)
     sentiment_lookback_days: int = Field(default=7, ge=1, le=90)
     sentiment_threshold: float = Field(default=-0.1, ge=-1, le=1)
@@ -207,3 +209,42 @@ class AutomationSettingsResponse(AutomationSettingsPayload):
     @field_serializer("updated_at")
     def serialize_updated_at(self, value: datetime | None) -> str | None:
         return utc_iso(value)
+
+
+class ExecutionPolicy(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    # Versioned assumptions, not a claim that every instrument uses this schedule.
+    commission_rate: float = Field(default=0.0003, ge=0, le=0.02)
+    minimum_commission: float = Field(default=5, ge=0, le=100)
+    sell_tax_rate: float = Field(default=0.0005, ge=0, le=0.02)
+    slippage_bps: float = Field(default=5, ge=0, le=200)
+    max_participation: float = Field(default=0.01, gt=0, le=0.1)
+    max_position_weight: float = Field(default=0.30, gt=0, le=1)
+    cash_buffer: float = Field(default=0.05, ge=0, le=0.5)
+    rebalance_days: int = Field(default=5, ge=1, le=60)
+    max_drawdown: float = Field(default=0.15, gt=0, le=0.8)
+
+
+class PracticeRequest(BacktestRequest):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    name: str = Field(default="实战研究实验", min_length=1, max_length=160)
+    symbols: list[str] = Field(min_length=1, max_length=30)
+    execution: ExecutionPolicy = Field(default_factory=ExecutionPolicy)
+    ai_review: bool = False
+
+    @field_validator("symbols")
+    @classmethod
+    def validate_practice_symbols(cls, value: list[str]) -> list[str]:
+        symbols = list(dict.fromkeys(item.strip() for item in value))
+        # Version 1: main board + ChiNext only; STAR/BJ have different lot rules.
+        pattern = r"(?:000|001|002|003|300|301|600|601|603|605)\d{3}"
+        if any(not re.fullmatch(pattern, item) for item in symbols):
+            raise ValueError("执行研究暂支持沪深主板与创业板的六位代码")
+        return symbols
+
+    @field_validator("end_date")
+    @classmethod
+    def validate_practice_range(cls, value: date, info):
+        if (value - info.data["start_date"]).days > 730:
+            raise ValueError("单次执行研究区间上限为 730 天")
+        return value

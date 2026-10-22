@@ -10,6 +10,7 @@ from app.api.automation import router as automation_router
 from app.api.blog import router as blog_router
 from app.api.infrastructure import router as infrastructure_router
 from app.api.learning import router as learning_router
+from app.api.practice import router as practice_router
 from app.api.router import router
 from app.api.tasks import router as tasks_router
 from app.api.walkforward import router as walkforward_router
@@ -49,6 +50,7 @@ app.include_router(tasks_router, prefix=settings.api_prefix)
 app.include_router(infrastructure_router, prefix=settings.api_prefix)
 app.include_router(walkforward_router, prefix=settings.api_prefix)
 app.include_router(learning_router, prefix=settings.api_prefix)
+app.include_router(practice_router, prefix=settings.api_prefix)
 app.include_router(automation_router, prefix=settings.api_prefix)
 app.include_router(blog_router, prefix=settings.api_prefix)
 app.include_router(action_auth_router, prefix=settings.api_prefix)

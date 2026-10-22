@@ -109,7 +109,7 @@ def performance_from_returns(
     )
     equity = initial_capital * (1 + net_return).cumprod()
     benchmark = initial_capital * (1 + benchmark_return).cumprod()
-    drawdown = equity / equity.cummax() - 1
+    drawdown = equity / equity.cummax().clip(lower=initial_capital) - 1
     periods = max(1, len(net_return) - 1)
     total_return = float(equity.iloc[-1] / initial_capital - 1)
     annualized = float((1 + total_return) ** (252 / periods) - 1) if total_return > -1 else -1.0

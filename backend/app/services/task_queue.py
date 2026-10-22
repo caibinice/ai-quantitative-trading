@@ -13,6 +13,7 @@ from app.schemas import (
     BacktestRequest,
     DataQualityRequest,
     InfrastructureSyncRequest,
+    PracticeRequest,
     ScoreRequest,
     SentimentPipelineRequest,
     StrategyParameters,
@@ -29,6 +30,8 @@ SUPPORTED_TASKS = {
     "backtest",
     "walk_forward",
     "data_quality",
+    "execution_sync",
+    "practice_research",
 }
 
 
@@ -41,6 +44,14 @@ def enqueue_task(
 ) -> ResearchTask:
     if task_type not in SUPPORTED_TASKS:
         raise ValueError(f"不支持的任务类型：{task_type}")
+    if task_type in {"execution_sync", "practice_research"}:
+        payload = PracticeRequest(**(payload or {})).model_dump(mode="json")
+        for existing in db.scalars(select(ResearchTask).where(
+            ResearchTask.task_type == task_type,
+            ResearchTask.status.in_(("queued", "running")),
+        )):
+            if existing.payload == payload:
+                return existing
     if task_type == "sentiment_pipeline":
         existing = db.scalar(
             select(ResearchTask)
@@ -145,6 +156,18 @@ def execute_task(db: Session, task_id: int) -> ResearchTask:
 def _dispatch_task(db: Session, task: ResearchTask) -> dict[str, Any]:
     watchlist, parameters = _active_strategy(db)
     payload = task.payload or {}
+    if task.task_type == "execution_sync":
+        from app.services.execution_data import sync_execution_data
+
+        return sync_execution_data(db, PracticeRequest(**payload), progress=lambda value, message:
+                                   _set_progress(db, task.id, value, message))
+    if task.task_type == "practice_research":
+        from app.services.practice import run_practice
+
+        _set_progress(db, task.id, 0.1, "执行数据核验、成交仿真、AI 消融与证据复核")
+        run = run_practice(db, PracticeRequest(**payload), task.id)
+        return {"run_id": run.id, "research_status": run.status,
+                "decision": run.result.get("decision")}
     if task.task_type == "market_sync":
         from app.services.pipeline import sync_market_data
 

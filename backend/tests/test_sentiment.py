@@ -163,3 +163,22 @@ def test_pending_analysis_calls_model_once_for_same_stock_duplicate(monkeypatch)
         assert calls == ["基金经理二季度集体调仓"]
         assert len(db.scalars(select(NewsItem)).all()) == 1
         assert len(db.scalars(select(SentimentAnalysis)).all()) == 1
+
+
+def test_forced_reanalysis_advances_model_availability(monkeypatch) -> None:
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    with Session(engine, expire_on_commit=False) as db:
+        news = NewsItem(symbol="000001", title="原始事件", published_at=datetime(2025, 1, 1),
+                        content_hash="force-test", sentiment=SentimentAnalysis(
+                            label="中性", score=0, confidence=0.5, model="old-model",
+                            analyzed_at=datetime(2025, 1, 2)))
+        db.add(news)
+        db.commit()
+        analyzer = SentimentAnalyzer(Settings(database_url="sqlite://", llm_enabled=False,
+                                              credentials_file="missing.ini"))
+        monkeypatch.setattr(analyzer, "analyze", lambda *_args: SentimentResult(
+            "利好", 0.5, 0.8, "summary", "rationale", "new-model"))
+        analyzer.analyze_pending(db, force=True)
+        assert news.sentiment.model == "new-model"
+        assert news.sentiment.analyzed_at > datetime(2025, 1, 2)

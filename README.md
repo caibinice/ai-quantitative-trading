@@ -1,5 +1,7 @@
 # AI Quant Research Cockpit
 
+**Execution research update (2026-10-22):** `/quant/practice` adds raw-price next-open simulation, cash/share and order ledgers, lot/cost/price-limit/capacity constraints, AI ablation, double-cost stress, frozen snapshots and an optional evidence-only model reviewer. This is historical execution research, not live trading or an implemented forward paper portfolio. Corporate-action intervals are blocked until a cash/share-action ledger is available. See the [implementation review and prioritized roadmap](docs/practical-quant-roadmap.md).
+
 **English | [简体中文](./README_CN.md) | [日本語](./README_JA.md)**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-22c55e.svg)](./LICENSE)

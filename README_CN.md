@@ -1,5 +1,7 @@
 # AI 量化研究舱
 
+**实战研究更新（2026-10-22）：** 新增 `/quant/practice`，提供未复权次日开盘仿真、订单与资金持仓账本、整手/成本/涨跌停/容量约束、AI 消融、双倍成本、冻结快照和可选模型证据复核。当前是历史执行研究，不是真实下单或已完成的前瞻纸面交易；除权除息区间在现金股份账本完成前明确阻断。详见[评审结论、操作说明与优先级路线图](docs/practical-quant-roadmap.md)。
+
 **[English](./README.md) | 简体中文 | [日本語](./README_JA.md)**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-22c55e.svg)](./LICENSE)

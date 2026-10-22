@@ -10,7 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
-from app.models import NewsItem, SentimentAnalysis
+from app.models import NewsItem, SentimentAnalysis, utcnow
 from app.services.news_dedup import deduplicate_persisted_news
 
 POSITIVE_WORDS = (
@@ -194,6 +194,8 @@ class SentimentAnalyzer:
                 analysis.summary = result.summary
                 analysis.rationale = result.rationale
                 analysis.model = result.model
+                # A forced re-analysis is available NOW, never at the previous model's timestamp.
+                analysis.analyzed_at = utcnow()
                 db.add(analysis)
             # Save partial progress in small statements. If a later upstream or
             # database call fails, earlier analyzed batches remain available.
