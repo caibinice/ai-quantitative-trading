@@ -1,5 +1,5 @@
 import { Brain, Database, ExternalLink, Filter, RefreshCcw, ShieldAlert } from 'lucide-react'
-import ReactECharts from 'echarts-for-react'
+import ReactECharts from '../components/Chart'
 import { useEffect, useMemo, useState } from 'react'
 import { api } from '../api'
 import { PageHeader } from '../components/PageHeader'

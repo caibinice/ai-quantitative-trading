@@ -1,13 +1,9 @@
 import {
   ArrowRight,
-  BookOpenCheck,
-  CheckCircle2,
-  Clock3,
   Code2,
   FlaskConical,
   GraduationCap,
   RotateCcw,
-  Route,
 } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { PageHeader } from '../components/PageHeader'
@@ -44,14 +40,18 @@ export function LearningHome() {
   const learningStages = localizeLearning(sourceLearningStages)
   const localizedGlossary = localizeLearning(glossary)
   const {
-    summary,
+    summary, progress,
     chapterCompleted,
     resetProgress,
     syncState,
   } = useLearningProgress()
 
+  const nextChapter = learningChapters.find(chapter =>
+    chapterCompleted(chapter.id) < chapter.checklist.length || (progress.quizScores[chapter.id] ?? 0) < 2)
+  const hasProgress = summary.completedChecklist > 0 || Object.keys(progress.quizScores).length > 0
+
   const handleReset = () => {
-    if (window.confirm(tr('确定清空全部学习 Checklist 和测验成绩吗？'))) {
+    if (window.confirm(tr('这会重置此站点的共享学习进度，包括其他设备上的清单和测验。继续吗？'))) {
       resetProgress()
     }
   }
@@ -71,8 +71,8 @@ export function LearningHome() {
             <button className="button" onClick={handleReset}>
               <RotateCcw size={15} /> {tr("重置进度")}
             </button>
-            <Link className="button primary" to={`/learn/${learningChapters[0].id}`}>
-              {tr("开始第一章")} <ArrowRight size={15} />
+            <Link className="button primary" to={nextChapter ? `/learn/${nextChapter.id}` : "/learn/labs/execution-audit"}>
+              {tr(!nextChapter ? "进入对账练习" : hasProgress ? "继续未完成章节" : "开始第一章")} <ArrowRight size={15} />
             </Link>
           </>
         )}
@@ -80,17 +80,10 @@ export function LearningHome() {
 
       <section className="learning-hero panel">
         <div className="learning-hero-copy">
-          <span className="section-kicker">ENGINEERING TO QUANT</span>
-          <h2>{tr("发挥工程优势，由浅入深构建可信量化研究体系")}</h2>
-          <p>
-            {tr("软件开发者具备代码逻辑、测试思维与系统架构能力，而量化交易的核心正是把投资假设转化为可复现、可证伪的软件实验。 本手册抛弃玄学口诀与模糊预测，专注解决真实市场数据对齐、信息时点因果性、回测交易成本、大模型舆情结构化与滚动样本外验证。")}
-          </p>
-          <div className="persona-tags">
-            <span>{tr("通用编程 → 科学计算 Python")}</span>
-            <span>{tr("数据结构 → pandas 时间序列")}</span>
-            <span>{tr("业务逻辑 → 因子与信号工程")}</span>
-            <span>{tr("系统测试 → 杜绝未来函数与过拟合")}</span>
-          </div>
+          <span className="section-kicker">EXECUTION NOTEBOOK / 01</span>
+          <h2>{tr('从冻结信号到收盘对账')}</h2>
+          <p>{tr('拿一张模拟委托单，先判断哪条新闻赶得上收盘决策，再核对次日成交和期末净值。算完可以直接去纸面组合核对相同字段。')}</p>
+          <Link className="button" to="/learn/labs/execution-audit">{tr('进入对账练习')} <ArrowRight size={15} /></Link>
         </div>
         <div className="learning-progress-orbit">
           <div className="progress-ring" style={{ '--progress': `${summary.percent * 3.6}deg` } as React.CSSProperties}>
@@ -102,27 +95,11 @@ export function LearningHome() {
             <span className={`progress-sync ${syncState}`}>
               {syncState === 'loading' && tr('正在读取云端进度')}
               {syncState === 'saving' && tr('正在保存到 MySQL')}
-              {syncState === 'synced' && tr('已同步到 MySQL')}
+              {syncState === 'synced' && tr('已同步站点共享进度')}
               {syncState === 'offline' && tr('离线缓存，稍后重试')}
             </span>
           </div>
         </div>
-      </section>
-
-      <section className="learning-stat-grid">
-        {[
-          { icon: Route, label: '学习阶段', value: '5', note: '基础到成果' },
-          { icon: BookOpenCheck, label: '核心章节', value: String(learningChapters.length), note: '教材正文 + 知识详情' },
-          { icon: CheckCircle2, label: '行动清单', value: String(totalChecklistItems), note: '跨设备保存进度' },
-          { icon: Clock3, label: '建议节奏', value: '8–10', note: '周 · 每周 5–8 小时' },
-        ].map(({ icon: Icon, label, value, note }) => (
-          <article className="panel learning-stat" key={label}>
-            <Icon size={19} />
-            <span>{tr(label)}</span>
-            <strong>{value}</strong>
-            <small>{tr(note)}</small>
-          </article>
-        ))}
       </section>
 
       <section className="learning-section-head">

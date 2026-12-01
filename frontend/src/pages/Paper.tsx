@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react'
-import ReactECharts from 'echarts-for-react'
+import ReactECharts from '../components/Chart'
 import { api, formatNumber } from '../api'
 import { PageHeader } from '../components/PageHeader'
 import { formatBeijingDateTime } from '../dateTime'
+import { PaperAudit, type BookAudit, type Observation } from '../components/PaperAudit'
+import { chartPalette, useTheme } from '../theme-context'
 import { tr } from '../i18n'
 import type { ResearchTask } from '../types'
 
@@ -18,6 +20,7 @@ interface SessionRow {
   corporate_actions: Array<Record<string, unknown>>
 }
 interface Detail extends Portfolio {
+  observation: Observation; audit: BookAudit | null
   sessions: SessionRow[]
   last_task?: { id: number; status: string; error: string; outcome?: string }
 }
@@ -29,10 +32,13 @@ interface Comparison {
 }
 
 export function Paper() {
+  const chart = chartPalette(useTheme().theme)
+  const [listed, setListed] = useState(false)
   const [items, setItems] = useState<Portfolio[]>([])
   const [id, setId] = useState(0)
   const [detail, setDetail] = useState<Detail>()
   const [comparison, setComparison] = useState<Comparison>()
+  const [revision, setRevision] = useState(0)
   const [taskId, setTaskId] = useState(0)
   const [feedback, setFeedback] = useState('')
   const [busy, setBusy] = useState(false)
@@ -41,7 +47,7 @@ export function Paper() {
   const [capital, setCapital] = useState(100000)
 
   useEffect(() => {
-    api<Portfolio[]>('/paper').then((rows) => { setItems(rows); setId(rows[0]?.id ?? 0) })
+    api<Portfolio[]>('/paper').then((rows) => { setItems(rows); setId(rows[0]?.id ?? 0); setListed(true) })
       .catch((error: Error) => setFeedback(error.message))
   }, [])
 
@@ -52,7 +58,7 @@ export function Paper() {
       if (!controller.signal.aborted) setFeedback(error.message)
     })
     return () => controller.abort()
-  }, [id])
+  }, [id, revision])
 
   useEffect(() => {
     if (!taskId) return
@@ -64,7 +70,8 @@ export function Paper() {
         } else if (item.status === 'success') {
           setFeedback(tr(String(item.result.status ?? '已完成'))); setTaskId(0)
           if (Number(item.result.portfolio_id) === id) {
-            void api<Detail>(`/paper/${id}`).then(setDetail).catch((error: Error) => setFeedback(error.message))
+            setComparison(undefined)
+            setRevision(v => v + 1)
           }
         }
       }).catch((error: Error) => { if (!controller.signal.aborted) setFeedback(error.message) })
@@ -107,28 +114,21 @@ export function Paper() {
     <PageHeader eyebrow="FORWARD PAPER TRACKING" title={tr('纸面组合')}
       description={tr('收盘后冻结信号，下一交易日按开盘模型记账。漏冻结不补造信号；不接券商，不产生真实订单。')} />
     {feedback && <p className="inline-alert" role="status">{feedback}</p>}
-    <div className="practice-top-grid">
-      <form className="panel practice-config" onSubmit={(event) => { event.preventDefault(); void create() }}>
-        <h2>{tr('新建纸面组合')}</h2>
-        <label className="field"><span>{tr('组合名称')}</span><input value={name} onChange={(e) => setName(e.target.value)} maxLength={100} /></label>
-        <label className="field"><span>{tr('股票池（沪深主板 / 创业板）')}</span><input required value={symbols} onChange={(e) => setSymbols(e.target.value)} /></label>
-        <label className="field"><span>{tr('初始资金（元）')}</span><input type="number" min={1} required value={capital} onChange={(e) => setCapital(Number(e.target.value))} /></label>
-        <button className="button primary" disabled={busy}>{tr('创建并启用日终任务')}</button>
-      </form>
-      <section className="panel practice-history">
-        <h2>{tr('组合记录')}</h2>
-        <div className="run-list">{items.map((item) => <button key={item.id} className={item.id === id ? 'active' : ''}
-          onClick={() => { setId(item.id); setComparison(undefined) }}><span>#{item.id}</span>
-          <div><strong>{item.name}</strong><small>{item.start_date} · {tr(item.active ? '跟踪中' : '已停止')}</small></div></button>)}</div>
-      </section>
+    <div className="panel portfolio-picker">
+      <label className="field"><span>{tr('组合记录')}</span><select value={id} disabled={busy || !items.length}
+        onChange={e => { setId(Number(e.target.value)); setFeedback(''); setComparison(undefined) }}>
+        {!items.length && <option value={0}>{tr(listed ? '暂无纸面组合' : '正在读取组合')}</option>}
+        {items.map(item => <option key={item.id} value={item.id}>#{item.id} · {item.name} · {tr(item.active ? '跟踪中' : '已停止')}</option>)}
+      </select></label>
     </div>
     {selected && <section className="panel practice-result">
       <div className="panel-head"><div><h2>{selected.name}</h2><p>{selected.config.symbols.join(' · ')}</p></div></div>
       {selected.last_task?.error && <p className="inline-alert" role="status">{selected.last_task.error}</p>}
+      <PaperAudit sample={selected.observation} audit={selected.audit} />
       <div className="practice-coverage">
         <button className="button secondary" disabled={busy || !!taskId || !selected.active} onClick={() => action('run')}>{tr('排队执行日终任务')}</button>
         <button className="button secondary" disabled={busy} onClick={() => action('comparison')}>{tr('与修订后历史仿真对照')}</button>
-        <button className="button secondary" disabled={busy || !selected.active} onClick={() => action('stop')}>{tr('停止后续跟踪')}</button>
+        <button className="button secondary" disabled={busy || !selected.active} onClick={() => { if (window.confirm(tr('停止后将不再冻结新信号，已有账本保留。确定停止？'))) void action('stop') }}>{tr('停止后续跟踪')}</button>
       </div>
       {!latest ? <p>{tr('等待首个收盘信号。已有历史行情不会补造纸面业绩。')}</p> : <>
         <div className="result-metrics">{([
@@ -136,9 +136,9 @@ export function Paper() {
           ['下次模拟执行日', latest.signal.execution_date], ['最近冻结时间', formatBeijingDateTime(latest.frozen_at)],
         ]).map(([label, value]) => <div key={label}><span>{tr(label)}</span><strong>{value}</strong></div>)}</div>
         <ReactECharts option={{
-          tooltip: { trigger: 'axis' }, legend: { bottom: 0 }, grid: { left: 76, bottom: 52, right: 18 },
+          textStyle: { color: chart.text }, tooltip: { trigger: 'axis' }, legend: { bottom: 0, textStyle: { color: chart.text } }, grid: { left: 76, bottom: 52, right: 18 },
           xAxis: { type: 'category', data: sessions.map((row) => row.date) },
-          yAxis: { type: 'value', scale: true },
+          yAxis: { type: 'value', scale: true, splitLine: { lineStyle: { color: chart.split } } },
           series: [
             { type: 'line', name: tr('纸面净值'), data: sessions.map((row) => row.ledger.equity) },
             { type: 'line', name: tr('指数基准'), data: sessions.map((row) => row.benchmark_equity) },
@@ -155,5 +155,15 @@ export function Paper() {
           ? <p>{tr('纸面净值')} {formatNumber(comparison.paper_ending_equity)} · {tr('历史重算净值')} {formatNumber(comparison.restated_ending_equity)} · {tr('成交单数（纸面 / 重算）')} {comparison.paper_filled} / {comparison.restated_filled}</p>
           : <p>{tr(comparison.status)} {comparison.problems?.join(' · ')}</p>}</div>}
     </section>}
+    <details className="panel paper-create" key={listed && !items.length ? "empty" : "existing"} open={listed && !items.length || undefined}>
+      <summary>{tr("新建纸面组合")}</summary>
+      <form className="practice-config" onSubmit={(event) => { event.preventDefault(); void create() }}>
+
+        <label className="field"><span>{tr('组合名称')}</span><input value={name} onChange={(e) => setName(e.target.value)} maxLength={100} /></label>
+        <label className="field"><span>{tr('股票池（沪深主板 / 创业板）')}</span><input required value={symbols} onChange={(e) => setSymbols(e.target.value)} /></label>
+        <label className="field"><span>{tr('初始资金（元）')}</span><input type="number" min={1} required value={capital} onChange={(e) => setCapital(Number(e.target.value))} /></label>
+        <button className="button primary" disabled={busy}>{tr('创建并启用日终任务')}</button>
+      </form>
+    </details>
   </div>
 }

@@ -1,82 +1,73 @@
-import {
-  Activity,
-  BarChart3,
-  BrainCircuit,
-  CandlestickChart,
-  CalendarCheck2,
-  ChevronDown,
-  FlaskConical,
-  Globe2,
-  GraduationCap,
-  ListTodo,
-  Menu,
-  Moon,
-  Newspaper,
-  Settings2,
-  ShieldCheck,
-  Sun,
-  X,
-} from 'lucide-react'
-import { useEffect, useState, type ReactNode } from 'react'
+import { Activity, ChevronDown, Globe2, Menu, Moon, Settings2, Sun, X } from 'lucide-react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { NavLink, useLocation } from 'react-router-dom'
 import { useTheme } from '../theme-context'
 import { languageOptions, tr, useI18n, type Language } from '../i18n'
 
-const navItems = [
-  { to: '/', label: '研究总览', icon: BarChart3 },
-  { to: '/learn', label: '学习学院', icon: GraduationCap },
-  { to: '/market', label: '行情财务', icon: CandlestickChart },
-  { to: '/rankings', label: 'AI 选股', icon: BrainCircuit },
-  { to: '/sentiment', label: '舆情雷达', icon: Newspaper },
-  { to: '/strategy', label: '策略实验室', icon: FlaskConical },
-  { to: '/practice', label: '实战研究台', icon: Activity },
-  { to: '/paper', label: '纸面组合', icon: BarChart3 },
-  { to: '/walk-forward', label: '样本外验证', icon: CalendarCheck2 },
-  { to: '/tasks', label: '任务中心', icon: ListTodo },
-  { to: '/data-quality', label: '数据治理', icon: ShieldCheck },
-]
+import { workspace, workspacePages } from '../workspace'
 
 export function Layout({ children }: { children: ReactNode }) {
   const [mobileOpen, setMobileOpen] = useState(false)
+  const trigger = useRef<HTMLButtonElement>(null)
+  const closer = useRef<HTMLButtonElement>(null)
+  const content = useRef<HTMLDivElement>(null)
   const { pathname } = useLocation()
   const { theme, toggleTheme } = useTheme()
   const { language, setLanguage } = useI18n()
-  const activeItem = navItems.find(({ to }) => (
+  const activeItem = workspacePages.find(({ to }) => (
     to === '/' ? pathname === '/' : pathname === to || pathname.startsWith(`${to}/`)
-  )) ?? navItems[0]
-  const activeLabel = tr(activeItem.label)
+  ))
+  const activeLabel = tr(activeItem?.label ?? '页面不存在')
 
   useEffect(() => {
     document.title = `${activeLabel} · ${tr('AI 量化研究舱')}`
   }, [activeLabel, language])
 
+  useEffect(() => {
+    if (!mobileOpen) return
+    closer.current?.focus()
+    const dismiss = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') { setMobileOpen(false); requestAnimationFrame(() => trigger.current?.focus()) }
+    }
+    const media = window.matchMedia('(max-width: 820px)')
+    const resize = () => { if (!media.matches) setMobileOpen(false) }
+    document.addEventListener('keydown', dismiss)
+    media.addEventListener('change', resize)
+    return () => { document.removeEventListener('keydown', dismiss); media.removeEventListener('change', resize) }
+  }, [mobileOpen])
+
+  function closeMenu(toContent = false) {
+    setMobileOpen(false)
+    requestAnimationFrame(() => (toContent ? content.current : trigger.current)?.focus({ preventScroll: true }))
+  }
+
   return (
     <div className="app-shell">
-      <aside className={`sidebar ${mobileOpen ? 'mobile-open' : ''}`}>
+      <aside id="workspace-menu" className={`sidebar ${mobileOpen ? 'mobile-open' : ''}`}>
         <div className="brand">
           <div className="brand-mark"><Activity size={22} /></div>
           <div>
             <strong>QUANT LAB</strong>
             <span>{tr("AI 量化研究舱")}</span>
           </div>
-          <button className="mobile-close" onClick={() => setMobileOpen(false)} aria-label={tr("关闭菜单")}>
+          <button ref={closer} className="mobile-close" onClick={() => closeMenu()} aria-label={tr("关闭菜单")}>
             <X size={20} />
           </button>
         </div>
-        <nav>
-          <div className="nav-label">{tr("研究工作台")}</div>
-          {navItems.map(({ to, label, icon: Icon }) => (
+        <nav aria-label={tr("研究工作台")}>
+          {workspace.map(group => <div className="nav-group" key={group.label}><div className="nav-label">{tr(group.label)}</div>
+          {group.items.map(({ to, label, icon: Icon }) => (
             <NavLink
               key={to}
               to={to}
               end={to === '/'}
-              onClick={() => setMobileOpen(false)}
+              onClick={() => { if (mobileOpen) closeMenu(true) }}
               className={({ isActive }) => (isActive ? 'active' : '')}
             >
               <Icon size={19} strokeWidth={1.8} />
               <span>{tr(label)}</span>
             </NavLink>
-          ))}
+          ))}</div>)}
         </nav>
         <div className="sidebar-foot">
           <Settings2 size={17} />
@@ -86,10 +77,10 @@ export function Layout({ children }: { children: ReactNode }) {
           </div>
         </div>
       </aside>
-      {mobileOpen && <button className="sidebar-scrim" onClick={() => setMobileOpen(false)} />}
-      <main className="main-area">
+      {mobileOpen && <button className="sidebar-scrim" tabIndex={-1} aria-label={tr("关闭菜单")} onClick={() => closeMenu()} />}
+      <main className="main-area" inert={mobileOpen}>
         <header className="topbar">
-          <button className="menu-trigger" onClick={() => setMobileOpen(true)} aria-label={tr("打开菜单")}>
+          <button ref={trigger} aria-expanded={mobileOpen} aria-controls="workspace-menu" className="menu-trigger" onClick={() => setMobileOpen(true)} aria-label={tr("打开菜单")}>
             <Menu size={21} />
           </button>
           <div className="market-status"><span /><strong>{activeLabel}</strong><small>{tr("A 股研究数据")}</small></div>
@@ -114,7 +105,7 @@ export function Layout({ children }: { children: ReactNode }) {
             </button>
           </div>
         </header>
-        <div className="content">{children}</div>
+        <div ref={content} tabIndex={-1} className="content">{children}</div>
       </main>
     </div>
   )

@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -13,6 +13,7 @@ from app.core.time import SHANGHAI, utc_iso
 from app.models import PaperPortfolio, PaperSession, ResearchTask
 from app.schemas import BonusTaxBasisInput, PaperPortfolioRequest, RightsIssueInput
 from app.services.paper import paper_comparison
+from app.services.paper_audit import audit_latest
 from app.services.rights_registry import record_bonus_basis, record_rights
 from app.services.task_queue import enqueue_task
 
@@ -75,6 +76,8 @@ def detail(identifier: int, db: Session = Depends(get_db)) -> dict:
     item = find_portfolio(identifier, db)
     rows = list(db.scalars(select(PaperSession).where(PaperSession.portfolio_id == identifier)
                           .order_by(PaperSession.trade_date.desc()).limit(120)))
+    total = db.scalar(select(func.count(PaperSession.id)).where(
+        PaperSession.portfolio_id == identifier)) or 0
     public = []
     for row in reversed(rows):
         signal = {key: value for key, value in row.signal.items()
@@ -89,6 +92,9 @@ def detail(identifier: int, db: Session = Depends(get_db)) -> dict:
         ResearchTask.payload["portfolio_id"].as_integer() == identifier,
     ).order_by(ResearchTask.id.desc()).limit(1))
     return {**portfolio_payload(item), "sessions": public,
+            "observation": {"booked_closes": total, "execution_days": max(0, total - 1),
+                            "review_after": 60},
+            "audit": audit_latest(rows[0], rows[1] if len(rows) > 1 else None) if rows else None,
             "last_task": {"id": task.id, "status": task.status, "error": task.error,
                           "outcome": task.result.get("status")} if task else None}
 

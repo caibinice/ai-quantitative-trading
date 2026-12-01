@@ -1,5 +1,5 @@
 import { Brain, DatabaseZap, FlaskConical, Play, Save, Sparkles } from 'lucide-react'
-import ReactECharts from 'echarts-for-react'
+import ReactECharts from '../components/Chart'
 import { useEffect, useMemo, useState } from 'react'
 import { api, formatNumber, formatPercent } from '../api'
 import { PageHeader } from '../components/PageHeader'

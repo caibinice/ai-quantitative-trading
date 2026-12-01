@@ -47,6 +47,7 @@ function ChapterContent({ chapter }: { chapter: LearningChapterType }) {
     syncState,
   } = useLearningProgress()
   const [answers, setAnswers] = useState<Record<number, number>>({})
+  const [indexOpen, setIndexOpen] = useState(false)
   const [submitted, setSubmitted] = useState(false)
   const stage = learningStages.find((item) => item.id === chapter.stage)
   const guide = chapterGuides[chapter.id]
@@ -74,7 +75,9 @@ function ChapterContent({ chapter }: { chapter: LearningChapterType }) {
           <span>{tr("总体章节")}</span>
           <strong>{chapter.order} / {learningChapters.length}</strong>
         </div>
-        <nav>
+        <button className="button chapter-index-toggle" aria-controls="chapter-index" aria-expanded={indexOpen}
+          onClick={() => setIndexOpen(open => !open)}>{tr(indexOpen ? '收起章节目录' : '展开章节目录')}</button>
+        <nav id="chapter-index" className={indexOpen ? 'index-open' : ''}>
           {learningStages.map((learningStage) => (
             <div className="chapter-nav-stage" key={learningStage.id}>
               <span>{tr("阶段")} {learningStage.id} · {learningStage.title}</span>
@@ -126,6 +129,8 @@ function ChapterContent({ chapter }: { chapter: LearningChapterType }) {
             sync: tr(syncState === 'synced' ? '云端已同步' : syncState === 'offline' ? '离线缓存' : '同步中'),
           })}</small>
         </header>
+
+        {['factor-backtest', 'sentiment-llm', 'capstone'].includes(chapter.id) && <Link className="lab-inline-link" to="/learn/labs/execution-audit"><FlaskConical size={16} /> {tr('配套实操：从冻结信号到收盘对账')} <ArrowRight size={14} /></Link>}
 
         <section className="chapter-objective panel">
           <Target size={20} />

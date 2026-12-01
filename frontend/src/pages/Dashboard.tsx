@@ -1,5 +1,5 @@
 import { ArrowUpRight, Database, FileSearch, LineChart, Newspaper, Sparkles } from 'lucide-react'
-import ReactECharts from 'echarts-for-react'
+import ReactECharts from '../components/Chart'
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api, formatNumber } from '../api'
@@ -27,6 +27,28 @@ interface Summary {
 }
 
 export function Dashboard() {
+  return (
+    <>
+      <PageHeader
+        eyebrow="Research overview"
+        title={tr("量化研究与策略总览")}
+        description={tr("把行情、财务、舆情和回测汇总到一个可追溯的研究工作台。")}
+        actions={<Link className="button primary" to="/strategy">{tr("开始一次策略实验")} <ArrowUpRight size={16} /></Link>}
+      />
+
+      <section className="research-paths">{[
+        ['/learn/labs/execution-audit', '先练习对账', '用一笔委托核对信号时间、现金和股数。'],
+        ['/practice', '验证历史假设', '在相同成交约束下，对比含 AI、无 AI 和双倍成本。'],
+        ['/paper', '跟踪前瞻组合', '查看昨天冻结的目标今天成交了多少。'],
+      ].map(([to, title, detail]) => <Link key={to} className="panel" to={to}>
+        <strong>{tr(title)}</strong><ArrowUpRight size={16} /><small>{tr(detail)}</small>
+      </Link>)}</section>
+      <DashboardData />
+    </>
+  )
+}
+
+function DashboardData() {
   const { theme } = useTheme()
   const chart = chartPalette(theme)
   const [data, setData] = useState<Summary | null>(null)
@@ -81,13 +103,6 @@ export function Dashboard() {
 
   return (
     <>
-      <PageHeader
-        eyebrow="Research overview"
-        title={tr("量化研究与策略总览")}
-        description={tr("把行情、财务、舆情和回测汇总到一个可追溯的研究工作台。")}
-        actions={<Link className="button primary" to="/strategy">{tr("开始一次策略实验")} <ArrowUpRight size={16} /></Link>}
-      />
-
       <section className="stat-grid">
         {stats.map(({ label, value, suffix, icon: Icon, tone }) => (
           <article className="stat-card" key={label}>

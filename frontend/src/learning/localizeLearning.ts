@@ -1,10 +1,9 @@
-import englishTranslations from '../i18n/learning.en.json'
-import japaneseTranslations from '../i18n/learning.ja.json'
 import { getLanguage, type Language } from '../i18n'
 
-const translations: Record<Exclude<Language, 'zh-CN'>, Record<string, string>> = {
-  en: englishTranslations,
-  ja: japaneseTranslations,
+const translations: Partial<Record<Exclude<Language, 'zh-CN'>, Record<string, string>>> = {}
+
+export function registerDictionary(language: Exclude<Language, 'zh-CN'>, entries: Record<string, string>) {
+  translations[language] = entries
 }
 
 const codeLikeKeys = new Set([
@@ -25,7 +24,7 @@ const caches: Record<Exclude<Language, 'zh-CN'>, WeakMap<object, unknown>> = {
 
 export function localizeLearningText(source: string, language = getLanguage()): string {
   if (language === 'zh-CN') return source
-  return translations[language][source] ?? source
+  return translations[language]?.[source] ?? source
 }
 
 export function localizeLearning<T>(value: T, language = getLanguage(), key = ''): T {

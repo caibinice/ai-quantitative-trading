@@ -1,5 +1,5 @@
 import { CalendarDays, Search, TrendingUp } from 'lucide-react'
-import ReactECharts from 'echarts-for-react'
+import ReactECharts from '../components/Chart'
 import { useEffect, useMemo, useState } from 'react'
 import { api, formatNumber } from '../api'
 import { PageHeader } from '../components/PageHeader'

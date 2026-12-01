@@ -1,5 +1,5 @@
 import { AlertTriangle, Bot, CalendarRange, Info, RefreshCcw } from 'lucide-react'
-import ReactECharts from 'echarts-for-react'
+import ReactECharts from '../components/Chart'
 import { useEffect, useState } from 'react'
 import { api } from '../api'
 import { PageHeader } from '../components/PageHeader'

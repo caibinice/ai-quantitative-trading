@@ -91,7 +91,8 @@ export function useLearningProgress() {
         if (remote.updated_at === null) {
           cache(local)
           loadedRef.current = true
-          queueRemoteSave(local)
+          if (local.completed.length || Object.keys(local.quizScores).length) queueRemoteSave(local)
+          else setSyncState('synced')
           return
         }
 
