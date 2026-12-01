@@ -16,10 +16,14 @@ def micros(value: datetime) -> int:
     return (delta.days * 86400 + delta.seconds) * 1_000_000 + delta.microseconds
 
 
-def read_revisions(db: Session, stream: str, series: list[str], lower: str = "",
-                   upper: str = "~", as_of: datetime | None = None) -> dict:
-    filters = [MarketRevision.stream == stream, MarketRevision.series.in_(series),
-               MarketRevision.key.between(lower, upper)]
+def read_revisions(db: Session, stream: str, series: list[str], lower: str | None = None,
+                   upper: str | None = None, as_of: datetime | None = None) -> dict:
+    filters = [MarketRevision.stream == stream, MarketRevision.series.in_(series)]
+    # Do not use string sentinels: SQL collations disagree on punctuation ordering.
+    if lower is not None:
+        filters.append(MarketRevision.key >= lower)
+    if upper is not None:
+        filters.append(MarketRevision.key <= upper)
     if as_of:
         filters.append(MarketRevision.observed_us <= micros(as_of))
     ranked = select(MarketRevision.id, func.row_number().over(

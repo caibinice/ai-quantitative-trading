@@ -128,6 +128,16 @@ def test_pending_rights_become_sellable_only_after_listing_revision():
     assert state["positions"]["000001"] == 7000 and not state["shares_pending"]
 
 
+def test_unbounded_revision_lookup_does_not_assume_punctuation_sorts_last():
+    with memory_session() as db:
+        for key in ("2026-08-21", "feed", "中证"):
+            record_revisions(db, "mixed", "SSE", {key: {"value": key}})
+        db.commit()
+        assert set(read_revisions(db, "mixed", ["SSE"])) == {
+            ("SSE", "2026-08-21"), ("SSE", "feed"), ("SSE", "中证"),
+        }
+
+
 def paper_fixture(db):
     snapshot, request = fixture_data()
     save_snapshot(db, snapshot)
