@@ -65,7 +65,7 @@ button { cursor: pointer; }
 .brand strong { display: block; font-size: 15px; letter-spacing: .16em; }
 .brand span { display: block; color: var(--muted); margin-top: 3px; font-size: 14px; }
 .mobile-close { display: none; margin-left: auto; border: 0; color: var(--muted); background: transparent; }
-.sidebar nav { padding: 25px 13px; flex: 1; }
+.sidebar nav { padding: 25px 13px; flex: 1; min-height: 0; overflow-y: auto; }
 .nav-label { padding: 0 13px 11px; color: #52677e; font-size: 13px; font-weight: 700; letter-spacing: .15em; text-transform: uppercase; }
 .sidebar nav a { position: relative; display: flex; align-items: center; gap: 13px; height: 46px; margin-bottom: 5px; padding: 0 14px; border: 1px solid transparent; border-radius: 9px; color: #8496aa; font-size: 15px; font-weight: 600; transition: .2s ease; }
 .sidebar nav a:hover { color: #c7d5e6; background: #122131; }

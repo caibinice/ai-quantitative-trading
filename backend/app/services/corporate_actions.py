@@ -28,6 +28,7 @@ def normalize_actions(rows: list[dict]) -> list[dict]:
             "announced_date": _iso(row.get("imp_ann_date") or row.get("ann_date")),
             "cash_per_share": row.get("cash_div_tax"),
             "shares_per_share": row.get("stk_div"),
+            "bonus_shares_per_share": row.get("stk_bo_rate"),
             "source": "tushare-pro:dividend",
         }
         # The provider repeats identical implementations for earlier proposal dates.
@@ -39,12 +40,19 @@ def normalize_actions(rows: list[dict]) -> list[dict]:
 
 
 def action_problems(bars: list[dict], actions: list[dict], calendar: list[str],
-                    start: str, end: str) -> list[str]:
+                    start: str, end: str, *, tax_mode: str = "fixed") -> list[str]:
     by_ex = defaultdict(list)
+    problems = set()
     for event in actions:
         if start <= event["ex_date"] <= end:
             by_ex[event["ex_date"]].append(event)
-    problems = set()
+        if (event.get("kind") == "rights"
+            and event["pay_start"] <= end and event["ex_date"] >= start):
+            observed = {bar["date"] for bar in bars
+                        if start <= bar["date"] <= end
+                        and event["pay_start"] <= bar["date"] < event["ex_date"]}
+            if observed:
+                problems.add("rights_halt_conflicts_with_traded_bar")
     first_board_eligible = sum(day < start for day in calendar)
     session_positions = {day: pos for pos, day in enumerate(calendar)}
     checked = set()
@@ -65,14 +73,15 @@ def action_problems(bars: list[dict], actions: list[dict], calendar: list[str],
             problems.add("corporate_action_conflicting_source")
             continue
         event = events[0]
+        rights = event.get("kind") == "rights"
         cash, shares = (event[field] for field in ("cash_per_share", "shares_per_share"))
         record = event["record_date"]
         position = session_positions.get(day, 0)
         if (
             not all(isinstance(value, int | float) and math.isfinite(value) and value >= 0
                     for value in (cash, shares))
-            or not (cash or shares) or cash >= previous["close"]
-            or not record or position == 0 or calendar[position - 1] != record
+            or not (cash or shares or rights) or cash >= previous["close"]
+            or not record or position == 0 or (not rights and calendar[position - 1] != record)
             or previous["date"] != record or position < first_board_eligible
             or not event["announced_date"] or event["announced_date"] > record
             or (cash and (not event["pay_date"] or event["pay_date"] < day))
@@ -80,7 +89,21 @@ def action_problems(bars: list[dict], actions: list[dict], calendar: list[str],
         ):
             problems.add("corporate_action_incomplete")
             continue
-        reference_price = (previous["close"] - cash) / (1 + shares)
+        if rights:
+            if (not (record < event["pay_start"] <= event["pay_end"] < day)
+                or not event["pricing_ratio"] or (event.get("share_list_date")
+                                                  and event["share_list_date"] < day)):
+                problems.add("corporate_action_incomplete")
+                continue
+            ratio = event["pricing_ratio"]
+            reference_price = (previous["close"] + ratio * event["price"]) / (1 + ratio)
+        else:
+            reference_price = (previous["close"] - cash) / (1 + shares)
+            if tax_mode == "cn_individual_fifo" and shares and (
+                event.get("bonus_shares_per_share") != 0
+                and event.get("bonus_par_value") is None
+            ):
+                problems.add("stock_bonus_tax_basis_unverified")
         factor_implied = previous["close"] * old / new
         # Factors from Tushare can be rounded to four decimals, and the displayed
         # pre-close/differently rounded dividend can differ by a cent.

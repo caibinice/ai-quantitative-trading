@@ -5,6 +5,7 @@ from typing import Any
 
 from sqlalchemy import (
     JSON,
+    BigInteger,
     Boolean,
     Date,
     DateTime,
@@ -350,6 +351,41 @@ class CompanyActionFeed(Base):
     symbol: Mapped[str] = mapped_column(String(16), primary_key=True)
     events: Mapped[list[dict[str, Any]]] = mapped_column(JSON)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
+
+
+class MarketRevision(Base):
+    __tablename__ = "aq_market_revisions"
+    __table_args__ = (Index("ix_aq_market_revision", "stream", "series", "key", "observed_us"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    stream: Mapped[str] = mapped_column(String(16))
+    series: Mapped[str] = mapped_column(String(16))
+    key: Mapped[str] = mapped_column(String(16))
+    observed_us: Mapped[int] = mapped_column(BigInteger)
+    data: Mapped[dict[str, Any]] = mapped_column(JSON)
+
+
+class PaperPortfolio(Base):
+    __tablename__ = "aq_paper_portfolios"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(String(100), unique=True)
+    start_date: Mapped[date] = mapped_column(Date)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    config: Mapped[dict[str, Any]] = mapped_column(JSON)
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+
+
+class PaperSession(Base):
+    __tablename__ = "aq_paper_sessions"
+    __table_args__ = (UniqueConstraint("portfolio_id", "trade_date", name="uq_aq_paper_day"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    portfolio_id: Mapped[int] = mapped_column(ForeignKey("aq_paper_portfolios.id"))
+    trade_date: Mapped[date] = mapped_column(Date)
+    frozen_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    signal: Mapped[dict[str, Any]] = mapped_column(JSON)
+    result: Mapped[dict[str, Any]] = mapped_column(JSON)
 
 
 class SentimentVintage(Base):

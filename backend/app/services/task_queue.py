@@ -32,6 +32,7 @@ SUPPORTED_TASKS = {
     "data_quality",
     "execution_sync",
     "practice_research",
+    "paper_advance",
 }
 
 
@@ -44,8 +45,14 @@ def enqueue_task(
 ) -> ResearchTask:
     if task_type not in SUPPORTED_TASKS:
         raise ValueError(f"不支持的任务类型：{task_type}")
-    if task_type in {"execution_sync", "practice_research"}:
-        payload = PracticeRequest(**(payload or {})).model_dump(mode="json")
+    if task_type in {"execution_sync", "practice_research", "paper_advance"}:
+        if task_type == "paper_advance":
+            identifier = (payload or {}).get("portfolio_id")
+            if type(identifier) is not int or identifier <= 0:
+                raise ValueError("portfolio_id 必须是正整数")
+            payload = {"portfolio_id": identifier}
+        else:
+            payload = PracticeRequest(**(payload or {})).model_dump(mode="json")
         for existing in db.scalars(select(ResearchTask).where(
             ResearchTask.task_type == task_type,
             ResearchTask.status.in_(("queued", "running")),
@@ -156,6 +163,10 @@ def execute_task(db: Session, task_id: int) -> ResearchTask:
 def _dispatch_task(db: Session, task: ResearchTask) -> dict[str, Any]:
     watchlist, parameters = _active_strategy(db)
     payload = task.payload or {}
+    if task.task_type == "paper_advance":
+        from app.services.paper import sync_and_advance_paper
+
+        return sync_and_advance_paper(db, payload["portfolio_id"])
     if task.task_type == "execution_sync":
         from app.services.execution_data import sync_execution_data
 

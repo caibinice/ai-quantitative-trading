@@ -19,6 +19,7 @@ const taskNames: Record<string, string> = {
   data_quality: '数据质量检查',
   execution_sync: '执行行情同步',
   practice_research: '实战研究工作流',
+  paper_advance: '纸面组合日终记账',
 }
 
 export function Tasks() {

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 from datetime import date, datetime
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_validator
 
@@ -224,6 +225,56 @@ class ExecutionPolicy(BaseModel):
     rebalance_days: int = Field(default=5, ge=1, le=60)
     max_drawdown: float = Field(default=0.15, gt=0, le=0.8)
     dividend_withholding_rate: float = Field(default=0.20, ge=0, le=0.30)
+    dividend_tax_mode: Literal["fixed", "cn_individual_fifo"] = "fixed"
+    rights_policy: Literal["subscribe_if_funded", "skip"] = "subscribe_if_funded"
+
+
+class RightsIssueInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    symbol: str = Field(pattern=r"^(?:000|001|002|003|300|301|600|601|603|605)\d{3}$")
+    announced_date: date
+    record_date: date
+    pay_start: date
+    pay_end: date
+    ex_date: date
+    share_list_date: date | None = None
+    ratio: float = Field(gt=0, le=3)
+    pricing_ratio: float | None = Field(default=None, gt=0, le=3)
+    price: float = Field(gt=0, le=1000)
+    source_url: str = Field(max_length=500)
+    listing_source_url: str | None = Field(default=None, max_length=500)
+
+    @field_validator("source_url", "listing_source_url")
+    @classmethod
+    def official_source(cls, value: str | None) -> str | None:
+        pattern = r"https://(?:[a-z0-9-]+\.)*(?:cninfo\.com\.cn|szse\.cn|sse\.com\.cn)/\S+"
+        if value is not None and not re.fullmatch(pattern, value):
+            raise ValueError("配股材料须指向交易所或巨潮资讯公告")
+        return value
+
+    @field_validator("ex_date")
+    @classmethod
+    def validate_dates(cls, value: date, info) -> date:
+        fields = ("announced_date", "record_date", "pay_start", "pay_end")
+        if all(key in info.data for key in fields):
+            a, r, p, q = (info.data[key] for key in fields)
+            if not a <= r < p <= q < value:
+                raise ValueError("配股公告、登记、缴款及除权日期顺序不合法")
+        return value
+
+
+class BonusTaxBasisInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    symbol: str = Field(pattern=r"^\d{6}$")
+    ex_date: date
+    par_value: float = Field(gt=0, le=100)
+    source_url: str = Field(max_length=500)
+
+    @field_validator("source_url")
+    @classmethod
+    def source_is_official(cls, value: str) -> str:
+        RightsIssueInput.official_source(value)
+        return value
 
 
 class ExecutionWalkForwardPolicy(BaseModel):
@@ -258,6 +309,7 @@ class PracticeRequest(BacktestRequest):
             raise ValueError("行情版本截止时间必须带时区")
         return value
 
+
     @field_validator("symbols")
     @classmethod
     def validate_practice_symbols(cls, value: list[str]) -> list[str]:
@@ -271,6 +323,21 @@ class PracticeRequest(BacktestRequest):
     @field_validator("end_date")
     @classmethod
     def validate_practice_range(cls, value: date, info):
-        if (value - info.data["start_date"]).days > 730:
+        if "start_date" in info.data and (value - info.data["start_date"]).days > 730:
             raise ValueError("单次执行研究区间上限为 730 天")
         return value
+
+
+class PaperPortfolioRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(default="A 股动量与舆情纸面组合", min_length=1, max_length=100)
+    symbols: list[str] = Field(min_length=1, max_length=10)
+    parameters: StrategyParameters = Field(default_factory=StrategyParameters)
+    execution: ExecutionPolicy = Field(default_factory=lambda: ExecutionPolicy(
+        dividend_tax_mode="cn_individual_fifo"))
+    sentiment_model: str | None = Field(default=None, max_length=120)
+
+    @field_validator("symbols")
+    @classmethod
+    def validate_symbols(cls, value: list[str]) -> list[str]:
+        return PracticeRequest.validate_practice_symbols(value)

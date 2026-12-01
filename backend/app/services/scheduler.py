@@ -6,9 +6,11 @@ from zoneinfo import ZoneInfo
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
+from sqlalchemy import select
 
 from app.core.config import get_settings
 from app.core.database import SessionLocal
+from app.models import PaperPortfolio
 from app.services.automation import get_automation_settings
 from app.services.task_queue import enqueue_task
 
@@ -43,6 +45,13 @@ def scheduled_infrastructure_sync() -> None:
 def scheduled_data_quality() -> None:
     with SessionLocal() as db:
         enqueue_task(db, "data_quality", priority=130)
+
+
+def scheduled_paper() -> None:
+    with SessionLocal() as db:
+        for identifier in list(db.scalars(select(PaperPortfolio.id)
+                                          .where(PaperPortfolio.active.is_(True)))):
+            enqueue_task(db, "paper_advance", {"portfolio_id": identifier}, priority=85)
 
 
 def _news_next_run(interval_hours: int, now: datetime | None = None) -> datetime:
@@ -126,6 +135,13 @@ def start_scheduler() -> None:
         replace_existing=True,
         max_instances=1,
     )
+    for hour, minute in ((19, 25), (22, 5)):
+        scheduler.add_job(
+            scheduled_paper, CronTrigger(day_of_week="mon-fri", hour=hour, minute=minute,
+                                         timezone=SHANGHAI),
+            id=f"paper-{hour}", replace_existing=True, max_instances=1, coalesce=True,
+            misfire_grace_time=1800,
+        )
     scheduler.start()
 
 

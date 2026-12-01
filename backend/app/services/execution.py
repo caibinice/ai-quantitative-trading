@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import math
 from collections import Counter
+from copy import deepcopy
 from decimal import Decimal
 
 import pandas as pd
@@ -10,13 +11,16 @@ import pandas as pd
 from app.schemas import PracticeRequest, StrategyParameters
 from app.services.backtest import performance_from_returns
 from app.services.corporate_actions import money
+from app.services.dividend_tax import add_lot, allocate_dividend, sell_fifo
 
-ENGINE_VERSION = "daily-open-v2"
+ENGINE_VERSION = "daily-open-v3"
 
 
 def simulate_execution(snapshot: dict, request: PracticeRequest, *, use_sentiment: bool = True,
                        cost_multiplier: float = 1.0,
-                       parameter_schedule: dict[str, StrategyParameters] | None = None) -> dict:
+                       parameter_schedule: dict[str, StrategyParameters] | None = None,
+                       initial_state: dict | None = None, frozen_signal: dict | None = None,
+                       signal_only: bool = False) -> dict:
     policy, parameters = request.execution, request.parameters
     symbols = sorted(request.symbols)  # Stable tie-breaking, independent of DB row order.
     calendar = snapshot["calendar"]
@@ -35,14 +39,23 @@ def simulate_execution(snapshot: dict, request: PracticeRequest, *, use_sentimen
     }
     momentums = {size: adjusted.pct_change(size, fill_method=None) for size in window_sizes}
     cash = float(parameters.initial_capital)
+    fifo = policy.dividend_tax_mode == "cn_individual_fifo"
     quantities = dict.fromkeys(symbols, 0)
     settled = dict.fromkeys(symbols, 0)
+    tax_lots = {symbol: [] for symbol in symbols}
+    tax_due = 0.0
     orders, ledger, navs, turnovers = [], [], [], []
     action_ledger, receivables, share_entitlements = [], [], []
     actions: dict[str, dict] = {}
+    subscriptions: dict[str, dict] = {}
+    rights_to_pay: dict[str, list] = {}
+    rights_listing: dict[tuple, str | None] = {}
     for symbol in symbols:
         for action in snapshot.get("corporate_actions", {}).get(symbol, []):
             actions.setdefault(action["ex_date"], {})[symbol] = action
+            if action.get("kind") == "rights":
+                rights_to_pay.setdefault(action["pay_start"], []).append((symbol, action))
+                rights_listing[symbol, action["record_date"]] = action["share_list_date"]
     peak = cash
     previous_nav = cash
     stopped = False
@@ -66,15 +79,62 @@ def simulate_execution(snapshot: dict, request: PracticeRequest, *, use_sentimen
             vintages.sort(key=lambda row: row[0], reverse=True)
 
     last_rebalance = -policy.rebalance_days
-    for day_number, day in enumerate(dates):
+    sessions = 0
+    if initial_state:
+        state = deepcopy(initial_state)
+        cash, previous_nav, peak = state["cash"], state["nav"], state["peak"]
+        quantities, stopped = state["positions"], state["risk_stop"]
+        last_rebalance, sessions = state["last_rebalance"], state["sessions"]
+        receivables = [(due, identity, Decimal(gross), Decimal(tax))
+                       for due, identity, gross, tax in state["receivables"]]
+        share_entitlements = [tuple(row) for row in state["shares_pending"]]
+        subscriptions, tax_lots = state["subscriptions"], state["tax_lots"]
+        tax_due = state["tax_due"]
+    for day_number, day in enumerate(dates, start=sessions):
         position = calendar.index(day)
         previous_day = calendar[position - 1] if position else None
         if parameter_schedule and day in parameter_schedule:
             parameters = parameter_schedule[day]
             # Apply parameter changes at the first test open, paying fills from the existing book.
             last_rebalance = day_number - policy.rebalance_days
+        # New sale assessments become payable the following exchange session. Accrue on
+        # trade day for NAV and reserve buying power until a debit can be made.
+        mature_tax = tax_due
+        if mature_tax and not signal_only:
+            withheld = min(math.floor(cash * 100 + 1e-7) / 100, mature_tax)
+            if withheld:
+                cash -= withheld
+                mature_tax = round(mature_tax - withheld, 2)
+                tax_due = mature_tax
+                action_ledger.append({"date": day, "type": "dividend_tax_debited",
+                                      "cash_tax": withheld})
         reference_marks = {}
+        for symbol, action in rights_to_pay.get(day, []):
+            eligible = quantities[symbol]  # Quote is halted since the record-date close.
+            size = int(Decimal(str(action["ratio"])) * eligible)
+            cost = money(Decimal(str(action["price"])) * size)
+            funded = (cash - tax_due >= float(cost)
+                      and policy.rights_policy == "subscribe_if_funded" and not stopped)
+            if eligible:
+                action_ledger.append({"symbol": symbol, "date": day, "type": "rights_subscription",
+                                      "record_date": action["record_date"], "eligible_shares": size,
+                                      "subscribed_shares": size if funded else 0,
+                                      "cash_paid": float(cost) if funded else 0,
+                                      "reason": "funded" if funded else "declined_or_unfunded",
+                                      "source_url": action["source_url"]})
+            if funded and size:
+                cash -= float(cost)
+                subscriptions[symbol] = {"cash_paid": float(cost), "shares": size,
+                                         "ex_date": action["ex_date"]}
         for symbol, action in actions.get(day, {}).items():
+            if action.get("kind") == "rights":
+                claim = subscriptions.pop(symbol, None)
+                if claim:
+                    share_entitlements.append((action["share_list_date"], {
+                        "symbol": symbol, "ex_date": day, "record_date": action["record_date"],
+                        "kind": "rights",
+                    }, claim["shares"]))
+                continue
             # Data gate requires the immediately preceding session to be the record date.
             eligible = quantities[symbol] if action["record_date"] == previous_day else 0
             reference_marks[symbol] = (
@@ -84,8 +144,16 @@ def simulate_execution(snapshot: dict, request: PracticeRequest, *, use_sentimen
             if not eligible:
                 continue
             gross = money(Decimal(str(action["cash_per_share"])) * eligible)
-            tax = money(gross * Decimal(str(policy.dividend_withholding_rate)))
+            tax = (Decimal(0) if fifo
+                   else money(gross * Decimal(str(policy.dividend_withholding_rate))))
             shares = int(Decimal(str(action["shares_per_share"])) * eligible)
+            if fifo:
+                taxable = Decimal(str(action["cash_per_share"])) + (
+                    Decimal(str(action.get("bonus_shares_per_share") or 0))
+                    * Decimal(str(action.get("bonus_par_value") or 0))
+                )
+                if taxable:
+                    allocate_dividend(tax_lots[symbol], day, taxable)
             identity = {"symbol": symbol, "ex_date": day, "record_date": action["record_date"]}
             action_ledger.append({**identity, "date": day, "type": "entitlement",
                                   "eligible_shares": eligible, "gross_cash": float(gross),
@@ -95,9 +163,14 @@ def simulate_execution(snapshot: dict, request: PracticeRequest, *, use_sentimen
             if shares:
                 share_entitlements.append((action["share_list_date"], identity, shares))
         for due, identity, shares in share_entitlements[:]:
-            if due <= day:
+            scheduled_date = due
+            if scheduled_date is None and identity.get("kind") == "rights" and not signal_only:
+                scheduled_date = rights_listing.get((identity["symbol"], identity["record_date"]))
+            if scheduled_date is not None and scheduled_date <= day:
                 quantities[identity["symbol"]] += shares
-                action_ledger.append({**identity, "date": day, "scheduled_date": due,
+                if fifo:
+                    add_lot(tax_lots[identity["symbol"]], day, shares)
+                action_ledger.append({**identity, "date": day, "scheduled_date": scheduled_date,
                                       "type": "share_credit", "shares": shares})
                 share_entitlements.remove((due, identity, shares))
         locked = dict.fromkeys(symbols, 0)
@@ -106,7 +179,7 @@ def simulate_execution(snapshot: dict, request: PracticeRequest, *, use_sentimen
         settled.update(quantities)  # Yesterday's buys become sellable on the next session.
         rebalance = day_number - last_rebalance >= policy.rebalance_days or stopped
         desired = quantities.copy()
-        if rebalance:
+        if rebalance and frozen_signal is None:
             last_rebalance = day_number
             cutoff = pd.Timestamp(f"{previous_day}T15:00:00+08:00") if previous_day else None
             candidates = []
@@ -146,6 +219,18 @@ def simulate_execution(snapshot: dict, request: PracticeRequest, *, use_sentimen
                     price = reference_marks.get(symbol, marks.loc[previous_day, symbol])
                     desired[symbol] = max(0, int(previous_nav * weight / price / 100) * 100
                                           - locked[symbol])
+        if signal_only:
+            return {"rebalance": rebalance, "targets": {
+                symbol: desired[symbol] + locked[symbol] for symbol in symbols
+            } if rebalance else {},
+                    "signal_date": previous_day, "execution_date": day,
+                    "last_rebalance": last_rebalance}
+        if frozen_signal is not None:
+            # A frozen target tracks economic shares, including locked grants.
+            desired = ({symbol: max(0, frozen_signal["targets"][symbol] - locked[symbol])
+                        for symbol in symbols} if frozen_signal.get("rebalance")
+                       else quantities.copy())
+            last_rebalance = frozen_signal.get("last_rebalance", last_rebalance)
 
         traded_value = 0.0
         # Sell first. Each symbol has at most one order per session: T+1 cannot be bypassed.
@@ -203,7 +288,7 @@ def simulate_execution(snapshot: dict, request: PracticeRequest, *, use_sentimen
                     quantity = max(lots_only, with_odd_lot)
             else:
                 # Include the minimum ticket fee and keep the configured cash reserve.
-                budget = max(0, cash - previous_nav * policy.cash_buffer)
+                budget = max(0, cash - tax_due - previous_nav * policy.cash_buffer)
                 affordable = max(0, int((budget - policy.minimum_commission * cost_multiplier)
                                        / (price * (1 + policy.commission_rate * cost_multiplier))
                                        / 100) * 100)
@@ -222,6 +307,13 @@ def simulate_execution(snapshot: dict, request: PracticeRequest, *, use_sentimen
             quantities[symbol] += quantity if side == "buy" else -quantity
             if side == "sell":
                 settled[symbol] -= quantity
+                if fifo:
+                    for detail in sell_fifo(tax_lots[symbol], quantity, day):
+                        tax_due += detail["cash_tax"]
+                        action_ledger.append({"symbol": symbol, "date": day,
+                                              "type": "dividend_tax_assessed", **detail})
+            elif fifo:
+                add_lot(tax_lots[symbol], day, quantity)
             traded_value += value
             order.update(filled=quantity, price=price, commission=round(commission, 4),
                          tax=round(tax, 4),
@@ -236,11 +328,18 @@ def simulate_execution(snapshot: dict, request: PracticeRequest, *, use_sentimen
                                       "type": "cash_credit", "gross_cash": float(gross),
                                       "cash_tax": float(tax), "net_cash": float(gross - tax)})
                 receivables.remove((due, identity, gross, tax))
+        withheld = min(math.floor(cash * 100 + 1e-7) / 100, mature_tax) if mature_tax else 0
+        if withheld:
+            cash -= withheld
+            tax_due = round(max(0, tax_due - withheld), 2)
+            action_ledger.append({"date": day, "type": "dividend_tax_debited",
+                                  "cash_tax": withheld})
         receivable_value = float(sum((gross - tax for _, _, gross, tax in receivables), Decimal(0)))
+        rights_paid = sum(item["cash_paid"] for item in subscriptions.values())
         market_value = sum((quantities[symbol] + locked[symbol]) * (
             float(marks.loc[day, symbol]) if pd.notna(marks.loc[day, symbol]) else 0
         ) for symbol in symbols)
-        nav = cash + market_value + receivable_value
+        nav = cash + market_value + receivable_value + rights_paid - tax_due
         peak = max(peak, nav)
         if nav / peak - 1 <= -policy.max_drawdown:
             stopped = True  # Trigger at close; liquidation is attempted from the NEXT open.
@@ -248,11 +347,23 @@ def simulate_execution(snapshot: dict, request: PracticeRequest, *, use_sentimen
             raise ValueError("执行账本违反现金或持仓约束")
         ledger.append({"date": day, "cash": round(cash, 4), "market_value": round(market_value, 4),
                        "dividend_receivable": receivable_value, "locked_shares": locked,
+                       "rights_pending_cost": round(rights_paid, 2), "dividend_tax_due": tax_due,
                        "equity": round(nav, 4), "positions": quantities.copy(),
                        "risk_stop": stopped})
         navs.append(nav)
         turnovers.append(traded_value / previous_nav if previous_nav else 0)
         previous_nav = nav
+
+    state = {"cash": cash, "nav": previous_nav, "peak": peak, "positions": quantities,
+             "risk_stop": stopped, "last_rebalance": last_rebalance,
+             "sessions": sessions + len(dates),
+             "receivables": [[due, identity, str(gross), str(tax)]
+                             for due, identity, gross, tax in receivables],
+             "shares_pending": share_entitlements, "subscriptions": subscriptions,
+             "tax_lots": tax_lots, "tax_due": tax_due}
+    if initial_state is not None or frozen_signal is not None:
+        return {"orders": orders, "ledger": ledger, "corporate_actions": action_ledger,
+                "state": state}
 
     index = pd.to_datetime(dates)
     nav_series = pd.Series(navs, index=index, dtype=float)
@@ -281,6 +392,8 @@ def simulate_execution(snapshot: dict, request: PracticeRequest, *, use_sentimen
         total_sell_tax=round(sum(order["tax"] for order in orders), 4), risk_stop=stopped,
         final_cash=round(cash, 4),
         dividend_cash_credited=round(sum(row.get("net_cash", 0) for row in action_ledger), 2),
+        dividend_tax_debited=round(sum(row["cash_tax"] for row in action_ledger
+                                     if row["type"] == "dividend_tax_debited"), 2),
     )
     return {**performance, "orders": orders, "ledger": ledger, "corporate_actions": action_ledger,
             "rejection_reasons": dict(rejects), "engine_version": ENGINE_VERSION}

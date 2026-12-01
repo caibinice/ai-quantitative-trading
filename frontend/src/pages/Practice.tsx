@@ -15,6 +15,8 @@ const defaultPolicy: ExecutionPolicy = {
   slippage_bps: 5, max_participation: 0.01, max_position_weight: 0.3,
   cash_buffer: 0.05, rebalance_days: 5, max_drawdown: 0.15,
   dividend_withholding_rate: 0.20,
+  dividend_tax_mode: 'cn_individual_fifo',
+  rights_policy: 'subscribe_if_funded',
 }
 
 const nodes = ['data_quality', 'execution', 'ablation', 'stress', 'walk_forward', 'risk_gate', 'evidence_review']
@@ -31,6 +33,9 @@ const nodeNames: Record<string, string> = {
   walk_forward: '执行版滚动验证',
 }
 const reasons: Record<string, string> = {
+  stock_bonus_tax_basis_unverified: '送股的计税面值缺少公告依据',
+  rights_halt_conflicts_with_traded_bar: '配股停牌记录与实际行情冲突',
+  dividend_tax_policy_period_unsupported: '持有期差别计税仅覆盖 2015-09-08 起的规则',
   incomplete_calendar: '交易日历不完整，请先同步执行数据',
   synthetic_calendar: '检测到合成交易日历',
   fewer_than_20_sessions: '至少需要 20 个交易日才能执行实验',
@@ -230,7 +235,11 @@ export function Practice() {
               onChange={(event) => setPolicy({ ...policy, [key]: Number(event.target.value) / scale })} />
           </label>)}
         </div>
-        <p className="practice-note">{tr('股息预扣是仿真假设，不按个人持股期限补扣。')}</p>
+        <div className="practice-policy-grid">
+          <label className="field"><span>{tr('股息税模型')}</span><select value={policy.dividend_tax_mode} onChange={(event) => setPolicy({ ...policy, dividend_tax_mode: event.target.value === 'fixed' ? 'fixed' : 'cn_individual_fifo' })}><option value="cn_individual_fifo">{tr('卖出时按持股期限先进先出')}</option><option value="fixed">{tr('固定比例模拟预扣')}</option></select></label>
+          <label className="field"><span>{tr('配股选择')}</span><select value={policy.rights_policy} onChange={(event) => setPolicy({ ...policy, rights_policy: event.target.value === 'skip' ? 'skip' : 'subscribe_if_funded' })}><option value="subscribe_if_funded">{tr('资金足够时全额认购')}</option><option value="skip">{tr('放弃认购')}</option></select></label>
+        </div>
+        <p className="practice-note">{tr('固定预扣率仅在固定比例模式生效。')}</p>
         <label className="practice-checkbox"><input type="checkbox" checked={walkEnabled} onChange={(event) => setWalkEnabled(event.target.checked)} />{tr('加入执行版滚动样本外验证')}</label>
         {walkEnabled && <div className="practice-policy-grid">
           <label className="field"><span>{tr('训练窗交易日')}</span><input type="number" min={20} max={250} value={trainSessions} onChange={(event) => setTrainSessions(Number(event.target.value))} /></label>
@@ -239,7 +248,7 @@ export function Practice() {
         </div>}
         <details><summary>{tr('固定数据与模型版本（可选）')}</summary>
           <label className="field"><span>{tr('舆情模型名称')}</span><input value={sentimentModel} maxLength={120} placeholder="deepseek-v4-flash" onChange={(event) => setSentimentModel(event.target.value)} /></label>
-          <label className="field"><span>{tr('原始行情版本截止时间（带时区）')}</span><input value={dataAsOf} placeholder="2026-12-01T18:00:00+08:00" onChange={(event) => setDataAsOf(event.target.value)} /></label>
+          <label className="field"><span>{tr('执行行情、指数、日历与公司行为版本截止（带时区）')}</span><input value={dataAsOf} placeholder="2026-12-01T18:00:00+08:00" onChange={(event) => setDataAsOf(event.target.value)} /></label>
         </details>
         <label className="practice-checkbox"><input type="checkbox" checked={aiReview} onChange={(event) => setAiReview(event.target.checked)} />{tr('调用真实模型复核证据（消耗 API 配额）')}</label>
         <p className="practice-note">{tr('因子窗口与阈值沿用策略实验室；执行成本只使用本页假设。该区间是历史研究，不自动标为样本外。')}</p>

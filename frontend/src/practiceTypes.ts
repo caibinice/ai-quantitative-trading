@@ -11,6 +11,8 @@ export interface ExecutionPolicy {
   rebalance_days: number
   max_drawdown: number
   dividend_withholding_rate: number
+  dividend_tax_mode?: 'fixed' | 'cn_individual_fifo'
+  rights_policy?: 'subscribe_if_funded' | 'skip'
 }
 
 export interface PracticeRequest {

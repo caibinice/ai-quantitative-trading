@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from datetime import timedelta
+from datetime import date, timedelta
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -17,13 +17,15 @@ from app.models import (
 )
 from app.schemas import PracticeRequest
 from app.services.corporate_actions import normalize_actions
+from app.services.market_revisions import read_revisions, record_revisions
 from app.services.provider import _date, _number
+from app.services.rights_registry import seed_verified_rights
 from app.services.tushare_provider import TushareProvider
 
 
 def sync_execution_data(
     db: Session, request: PracticeRequest, progress: Callable | None = None,
-    provider: TushareProvider | None = None,
+    provider: TushareProvider | None = None, *, calendar_end: date | None = None,
 ) -> dict:
     if provider is None:
         settings = get_settings()
@@ -38,7 +40,9 @@ def sync_execution_data(
     params = {"start_date": start.strftime("%Y%m%d"),
               "end_date": request.end_date.strftime("%Y%m%d")}
     calendar = provider.client.query(
-        "trade_cal", {**params, "exchange": "SSE"}, ("cal_date", "is_open")
+        "trade_cal", {**params, "exchange": "SSE",
+                      "end_date": (calendar_end or request.end_date).strftime("%Y%m%d")},
+        ("cal_date", "is_open")
     )
     if not calendar:
         raise ValueError("上游交易日历为空；执行数据同步停止")
@@ -48,8 +52,12 @@ def sync_execution_data(
         item.is_open = str(row["is_open"]) == "1"
         item.source = provider.source
         db.add(item)
+    record_revisions(db, "calendar", "SSE", {str(_date(row["cal_date"])): {
+        "date": str(_date(row["cal_date"])), "is_open": str(row["is_open"]) == "1",
+        "source": provider.source,
+    } for row in calendar})
     db.commit()
-    count = action_count = 0
+    count = action_count = rights_count = 0
     for index, symbol in enumerate(request.symbols):
         if progress:
             progress((index + 0.1) / (len(request.symbols) + 1), f"同步执行数据 {symbol}")
@@ -69,7 +77,7 @@ def sync_execution_data(
             raise ValueError(f"{symbol} 上游未返回执行行情")
         action_rows = provider.client.query("dividend", {"ts_code": stock_params["ts_code"]}, (
             "ann_date", "div_proc", "stk_div", "cash_div_tax", "record_date", "ex_date",
-            "pay_date", "div_listdate", "imp_ann_date",
+            "pay_date", "div_listdate", "imp_ann_date", "stk_bo_rate",
         ))
         # Tushare may encode an explicitly absent component as null on stock-only distributions.
         for row in action_rows:
@@ -77,6 +85,8 @@ def sync_execution_data(
                 row[field] = 0 if row.get(field) is None else _number(row[field])
         actions = normalize_actions(action_rows)
         db.merge(CompanyActionFeed(symbol=symbol, events=actions))
+        record_revisions(db, "dividend", symbol, {"feed": {"events": actions}})
+        seed_verified_rights(db, symbol)
         action_count += sum(str(request.start_date) <= event["ex_date"] <= str(request.end_date)
                             for event in actions)
         existing = {item.trade_date: item for item in db.scalars(select(ExecutionBar).where(
@@ -111,7 +121,16 @@ def sync_execution_data(
             db.add(item)
             count += 1
         db.commit()
-    for row in provider.index_prices(request.parameters.benchmark_symbol, start, request.end_date):
+        rights_count += sum(
+            str(request.start_date) <= event["ex_date"] <= str(request.end_date)
+            for event in read_revisions(db, "rights", [symbol]).values()
+        )
+    benchmark = provider.index_prices(request.parameters.benchmark_symbol, start, request.end_date)
+    record_revisions(db, "index", request.parameters.benchmark_symbol, {
+        str(row["trade_date"]): {**row, "trade_date": str(row["trade_date"])}
+        for row in benchmark
+    })
+    for row in benchmark:
         item = db.scalar(select(IndexPrice).where(
             IndexPrice.symbol == row["symbol"], IndexPrice.trade_date == row["trade_date"]
         )) or IndexPrice()
@@ -119,11 +138,12 @@ def sync_execution_data(
             setattr(item, field, value)
         db.add(item)
     db.commit()
-    return {"bars": count, "company_actions": action_count, "symbols": request.symbols,
+    return {"bars": count, "company_actions": action_count + rights_count,
+            "rights_actions": rights_count, "symbols": request.symbols,
             "source": provider.source}
 
 
-def warmup_start(request: PracticeRequest):
+def warmup_start(request: PracticeRequest) -> date:
     windows = [request.parameters.momentum_window]
     if request.walk_forward:
         windows.extend(request.walk_forward.momentum_windows)

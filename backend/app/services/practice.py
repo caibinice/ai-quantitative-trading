@@ -34,6 +34,7 @@ from app.services.corporate_actions import action_problems
 from app.services.execution import ENGINE_VERSION, simulate_execution
 from app.services.execution_data import warmup_start
 from app.services.execution_walkforward import run_execution_walk_forward
+from app.services.market_revisions import read_revisions
 from app.services.sentiment import _can_retry_with_backup, _extract_json
 
 WORKFLOW_VERSION = "evidence-research-v2"
@@ -43,7 +44,8 @@ def engine_fingerprint() -> str:
     root = Path(__file__).resolve().parents[1]
     # Normalize checkout line endings; include shared metric and validation code as well.
     names = ("services/execution.py", "services/backtest.py", "services/corporate_actions.py",
-             "services/execution_walkforward.py", "services/practice.py", "schemas.py")
+             "services/execution_walkforward.py", "services/practice.py",
+             "services/dividend_tax.py", "schemas.py")
     sources = [root / name for name in names]
     return hashlib.sha256("\n".join(path.read_text(encoding="utf-8")
                                     for path in sources).encode()).hexdigest()
@@ -56,9 +58,17 @@ def snapshot_digest(snapshot: dict) -> str:
 
 def load_snapshot(db: Session, request: PracticeRequest) -> dict:
     start = warmup_start(request)
-    calendars = db.scalars(select(TradingCalendar).where(
-        TradingCalendar.trade_date >= start, TradingCalendar.trade_date <= request.end_date
-    ).order_by(TradingCalendar.trade_date)).all()
+    cutoff = request.data_as_of
+    lower, upper = str(start), str(request.end_date)
+    calendar = {key: value for (_, key), value in read_revisions(
+        db, "calendar", ["SSE"], lower, upper, cutoff).items()}
+    if cutoff is None:
+        for item in db.scalars(select(TradingCalendar).where(
+            TradingCalendar.trade_date.between(start, request.end_date)
+        )):
+            day = str(item.trade_date)
+            calendar.setdefault(day, {"date": day, "is_open": item.is_open,
+                                      "source": item.source, "provenance": "legacy_current"})
     bars: dict[str, list] = {symbol: [] for symbol in sorted(request.symbols)}
     bar_query = select(ExecutionBar).where(
         ExecutionBar.symbol.in_(request.symbols), ExecutionBar.trade_date >= start,
@@ -80,10 +90,26 @@ def load_snapshot(db: Session, request: PracticeRequest) -> dict:
                 **version.data, "observed_at": utc_iso(version.observed_at)}
     for (symbol, day), data in sorted(bar_map.items()):
         bars[symbol].append({"date": day.isoformat(), **data})
-    actions = {item.symbol: [event for event in item.events
-                            if str(request.start_date) <= event["ex_date"] <= str(request.end_date)]
-               for item in db.scalars(select(CompanyActionFeed)
-                                      .where(CompanyActionFeed.symbol.in_(request.symbols)))}
+    action_feeds = read_revisions(db, "dividend", request.symbols, as_of=cutoff)
+    actions = {symbol: [{**event, "observed_at": value["observed_at"]}
+                        for event in value["events"]]
+               for (symbol, _), value in action_feeds.items()}
+    if cutoff is None:
+        for feed in db.scalars(select(CompanyActionFeed)
+                               .where(CompanyActionFeed.symbol.in_(request.symbols))):
+            actions.setdefault(feed.symbol, feed.events[:])
+    bases = read_revisions(db, "bonus_basis", request.symbols, as_of=cutoff)
+    for symbol, entries in actions.items():
+        actions[symbol] = [{**entry, "bonus_par_value": basis["par_value"],
+                            "bonus_basis_source": basis["source_url"]}
+                           if (basis := bases.get((symbol, entry["ex_date"]))) else entry
+                           for entry in entries]
+    for (symbol, _), event in read_revisions(db, "rights", request.symbols, as_of=cutoff).items():
+        actions.setdefault(symbol, []).append(event)
+    actions = {symbol: sorted((event for event in records if event["ex_date"] >= lower
+                              and event["record_date"] and event["record_date"] <= upper),
+                             key=lambda event: (event["ex_date"], event.get("kind", "")))
+               for symbol, records in actions.items()}
     events = []
     archived_keys = set()
     for vintage in db.scalars(select(SentimentVintage).where(
@@ -113,21 +139,26 @@ def load_snapshot(db: Session, request: PracticeRequest) -> dict:
                        "confidence": analysis.confidence, "model": analysis.model,
                        "source": news.source, "source_url": news.source_url,
                        "content_hash": news.content_hash, "provenance": "legacy_current"})
-    benchmark = [{"date": item.trade_date.isoformat(), "close": item.close,
-                  "source": item.source} for item in db.scalars(select(IndexPrice).where(
-        IndexPrice.symbol == request.parameters.benchmark_symbol, IndexPrice.trade_date >= start,
-        IndexPrice.trade_date <= request.end_date,
-    ).order_by(IndexPrice.trade_date))]
-    return {"calendar": [str(item.trade_date) for item in calendars if item.is_open],
-            "calendar_records": [{"date": str(item.trade_date), "is_open": item.is_open,
-                                   "source": item.source} for item in calendars],
-            "bars": bars, "events": events, "benchmark": benchmark, "corporate_actions": actions,
+    benchmark = {key: {"date": key, **row} for (_, key), row in read_revisions(
+        db, "index", [request.parameters.benchmark_symbol], lower, upper, cutoff).items()}
+    if cutoff is None:
+        for item in db.scalars(select(IndexPrice).where(
+            IndexPrice.symbol == request.parameters.benchmark_symbol,
+            IndexPrice.trade_date.between(start, request.end_date),
+        )):
+            day = str(item.trade_date)
+            benchmark.setdefault(day, {"date": day, "close": item.close, "source": item.source,
+                                       "provenance": "legacy_current"})
+    return {"calendar": [day for day in sorted(calendar) if calendar[day]["is_open"]],
+            "calendar_records": [calendar[day] for day in sorted(calendar)],
+            "bars": bars, "events": events, "benchmark": [benchmark[d] for d in sorted(benchmark)],
+            "corporate_actions": actions,
             "engine_version": ENGINE_VERSION, "workflow_version": WORKFLOW_VERSION,
             "engine_fingerprint": engine_fingerprint(),
             "request": request.model_dump(mode="json")}
 
 
-def inspect_snapshot(snapshot: dict, request: PracticeRequest) -> dict:
+def inspect_snapshot(snapshot: dict, request: PracticeRequest, *, min_sessions: int = 20) -> dict:
     problems: list[str] = []
     dates = [day for day in snapshot["calendar"]
              if str(request.start_date) <= day <= str(request.end_date)]
@@ -138,12 +169,19 @@ def inspect_snapshot(snapshot: dict, request: PracticeRequest) -> dict:
         problems.append("incomplete_calendar")
     if any("demo" in row["source"].lower() for row in records.values()):
         problems.append("synthetic_calendar")
-    if len(dates) < 20:
-        problems.append("fewer_than_20_sessions")
+    if len(dates) < min_sessions:
+        problems.append("fewer_than_20_sessions" if min_sessions == 20 else "no_execution_session")
+    if (request.execution.dividend_tax_mode == "cn_individual_fifo"
+        and str(request.start_date) < "2015-09-08"):
+        problems.append("dividend_tax_policy_period_unsupported")
     coverage = {}
     for symbol, bars in snapshot["bars"].items():
-        usable = [bar for bar in bars if bar["date"] in dates]
-        coverage[symbol] = round(len(usable) / len(dates), 4) if dates else 0
+        actions = snapshot.get("corporate_actions", {}).get(symbol, [])
+        # An officially documented rights halt is an observation, not a provider gap.
+        halted = {day for day in dates for event in actions if event.get("kind") == "rights"
+                  and event["pay_start"] <= day < event["ex_date"]}
+        usable = {bar["date"] for bar in bars if bar["date"] in dates}
+        coverage[symbol] = round(len(usable | halted) / len(dates), 4) if dates else 0
         if coverage[symbol] < 0.95:
             problems.append(f"{symbol}:execution_coverage_below_95pct")
         min_warmup = max([request.parameters.momentum_window, *(
@@ -182,6 +220,7 @@ def inspect_snapshot(snapshot: dict, request: PracticeRequest) -> dict:
             problems.extend(f"{symbol}:{problem}" for problem in action_problems(
                 bars, snapshot.get("corporate_actions", {}).get(symbol, []),
                 snapshot["calendar"], str(request.start_date), str(request.end_date),
+                tax_mode=request.execution.dividend_tax_mode,
             ))
     benchmark_dates = {row["date"] for row in snapshot["benchmark"]
                        if row["close"] > 0 and math.isfinite(row["close"])
