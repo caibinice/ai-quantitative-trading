@@ -604,6 +604,7 @@
   "回放仅改变节点证据视图；下方结果始终是该实验的最终快照。": "Replay changes the node evidence view only. Results below always show the final experiment snapshot.",
   "研究结论": "Research decision",
   "即使门禁通过，也仅进入前瞻影子验证；不代表实盘批准。当前股票池为手工池，仍存在幸存者偏差。": "Passing the gate only qualifies for forward shadow validation, not live trading. The hand-picked universe still has survivorship bias.",
+  "每次调仓只从起始候选中保留上月末指数成分，不会自动加入新成分。通过研究门禁只代表可以开始前瞻观察，不代表批准实盘。": "Each rebalance keeps only initial candidates that belonged to the index at the previous month-end. New constituents are not added automatically. Passing the research gate permits forward observation, not live trading.",
   "真实约束下的模拟资金曲线": "Simulated equity under execution constraints",
   "成交后净值": "Executed equity",
   "净收益": "Net return",

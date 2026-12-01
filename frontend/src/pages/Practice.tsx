@@ -255,7 +255,9 @@ export function Practice() {
       {quality && <section className="panel practice-gate">
         <div className="panel-head"><h2>{tr('研究结论')} · {result?.decision ? explain(result.decision) : statusName(selected.status)}</h2><span className="source-chip">{quality.sessions} {tr('交易日')}</span></div>
         {[...quality.problems, ...(gate?.reasons ?? [])].map((reason) => <p key={reason}>• {explain(reason)}</p>)}
-        <p className="practice-note">{tr('即使门禁通过，也仅进入前瞻影子验证；不代表实盘批准。当前股票池为手工池，仍存在幸存者偏差。')}</p>
+        <p className="practice-note">{selected.request.universe_mode === 'csi300_previous_month'
+          ? tr('每次调仓只从起始候选中保留上月末指数成分，不会自动加入新成分。通过研究门禁只代表可以开始前瞻观察，不代表批准实盘。')
+          : tr('即使门禁通过，也仅进入前瞻影子验证；不代表实盘批准。当前股票池为手工池，仍存在幸存者偏差。')}</p>
       </section>}
       {execution && <>
         <section className="panel practice-result">

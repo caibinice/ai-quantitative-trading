@@ -61,3 +61,30 @@ test('daily risk viewer separates unavailable old records from a real zero or un
   await expect(page.getByText('这笔记录没有冻结风险明细，不用现值倒填。')).toBeVisible()
   await expect(page.getByText('占账户净值', { exact: true })).toBeHidden()
 })
+
+test('deployed historical experiment shows the frozen universe and actual turnover on the selected day', async ({ page, request }) => {
+  const id = process.env.PLAYWRIGHT_LIVE_PRACTICE_ID
+  test.skip(!id, 'requires a completed historical-universe experiment with a turnover budget')
+  const response = await request.get('api/practice/runs/' + id)
+  expect(response.ok()).toBeTruthy()
+  const run = await response.json()
+  expect(run.request.universe_mode).toBe('csi300_previous_month')
+  const rows = run.result.execution.ledger as Array<{
+    date: string; gross_turnover: number; turnover_cap: number; membership_date: string
+    sectors: { name: string; value: number }[]
+  }>
+  const row = rows.find(r => r.gross_turnover > 0 && r.sectors.length > 0)!
+  expect(row).toBeTruthy()
+  await page.goto('practice')
+  await page.locator('.run-list button').filter({ has: page.getByText('#' + id, { exact: true }) }).click()
+  await expect(page.locator('.practice-gate')).toContainText('每次调仓只从起始候选中保留上月末指数成分')
+  const detail = page.locator('.practice-result .risk-ledger').first()
+  await detail.locator('summary').click()
+  await detail.getByLabel('观察账本日期').selectOption(row.date)
+  await expect(detail).toContainText('实际双边换手：' + (row.gross_turnover * 100).toFixed(2) + '%')
+  await expect(detail).toContainText('预算上限：' + (row.turnover_cap * 100).toFixed(2) + '%')
+  await expect(detail).toContainText(row.membership_date)
+  const sector = row.sectors[0]
+  await expect(detail.getByRole('row', { name: new RegExp(sector.name || '未分类') })).toContainText(
+    new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2 }).format(sector.value))
+})
