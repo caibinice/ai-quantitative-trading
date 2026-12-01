@@ -8,8 +8,15 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
-from app.models import ExecutionBar, IndexPrice, TradingCalendar
+from app.models import (
+    CompanyActionFeed,
+    ExecutionBar,
+    ExecutionBarVersion,
+    IndexPrice,
+    TradingCalendar,
+)
 from app.schemas import PracticeRequest
+from app.services.corporate_actions import normalize_actions
 from app.services.provider import _date, _number
 from app.services.tushare_provider import TushareProvider
 
@@ -27,7 +34,7 @@ def sync_execution_data(
             settings.tushare_timeout_seconds, settings.tushare_min_interval_seconds,
         )
     # Include warmup without using a later adjustment anchor.
-    start = request.start_date - timedelta(days=request.parameters.momentum_window * 2 + 30)
+    start = warmup_start(request)
     params = {"start_date": start.strftime("%Y%m%d"),
               "end_date": request.end_date.strftime("%Y%m%d")}
     calendar = provider.client.query(
@@ -42,14 +49,14 @@ def sync_execution_data(
         item.source = provider.source
         db.add(item)
     db.commit()
-    count = 0
+    count = action_count = 0
     for index, symbol in enumerate(request.symbols):
         if progress:
             progress((index + 0.1) / (len(request.symbols) + 1), f"同步执行数据 {symbol}")
         stock_params = {**params, "ts_code": provider._stock_ts_code(symbol)}
         prices = provider.client.query(
             "daily", stock_params,
-            ("trade_date", "open", "high", "low", "close", "vol", "amount"),
+            ("trade_date", "open", "high", "low", "close", "pre_close", "vol", "amount"),
         )
         limits = {str(row["trade_date"]): row for row in provider.client.query(
             "stk_limit", stock_params, ("trade_date", "up_limit", "down_limit")
@@ -60,6 +67,18 @@ def sync_execution_data(
                    )}
         if not prices:
             raise ValueError(f"{symbol} 上游未返回执行行情")
+        action_rows = provider.client.query("dividend", {"ts_code": stock_params["ts_code"]}, (
+            "ann_date", "div_proc", "stk_div", "cash_div_tax", "record_date", "ex_date",
+            "pay_date", "div_listdate", "imp_ann_date",
+        ))
+        # Tushare may encode an explicitly absent component as null on stock-only distributions.
+        for row in action_rows:
+            for field in ("stk_div", "cash_div_tax"):
+                row[field] = 0 if row.get(field) is None else _number(row[field])
+        actions = normalize_actions(action_rows)
+        db.merge(CompanyActionFeed(symbol=symbol, events=actions))
+        action_count += sum(str(request.start_date) <= event["ex_date"] <= str(request.end_date)
+                            for event in actions)
         existing = {item.trade_date: item for item in db.scalars(select(ExecutionBar).where(
             ExecutionBar.symbol == symbol, ExecutionBar.trade_date >= start,
             ExecutionBar.trade_date <= request.end_date,
@@ -69,7 +88,7 @@ def sync_execution_data(
             day = _date(key)
             item = existing.get(day) or ExecutionBar(symbol=symbol, trade_date=day)
             limit = limits.get(key, {})
-            item.data = {
+            values = {
                 **{field: _number(row.get(field)) for field in ("open", "high", "low", "close")},
                 "volume_shares": (_number(row.get("vol")) or 0) * 100,
                 "amount_cny": (_number(row.get("amount")) or 0) * 1000,
@@ -77,7 +96,18 @@ def sync_execution_data(
                 "down_limit": _number(limit.get("down_limit")),
                 "adj_factor": factors.get(key), "source": provider.source,
                 "adjustment": "raw",
+                "pre_close": _number(row.get("pre_close")),
             }
+            # On the first upgrade retain the last previously known value as a legacy baseline.
+            if item.id and item.data != values and not db.scalar(select(
+                ExecutionBarVersion.id
+            ).where(ExecutionBarVersion.symbol == symbol,
+                    ExecutionBarVersion.trade_date == day).limit(1)):
+                db.add(ExecutionBarVersion(symbol=symbol, trade_date=day,
+                                           observed_at=item.updated_at, data=item.data))
+            if item.data != values:
+                db.add(ExecutionBarVersion(symbol=symbol, trade_date=day, data=values))
+                item.data = values
             db.add(item)
             count += 1
         db.commit()
@@ -89,4 +119,13 @@ def sync_execution_data(
             setattr(item, field, value)
         db.add(item)
     db.commit()
-    return {"bars": count, "symbols": request.symbols, "source": provider.source}
+    return {"bars": count, "company_actions": action_count, "symbols": request.symbols,
+            "source": provider.source}
+
+
+def warmup_start(request: PracticeRequest):
+    windows = [request.parameters.momentum_window]
+    if request.walk_forward:
+        windows.extend(request.walk_forward.momentum_windows)
+    calendar_days = max(max(windows) * 2 + 30, request.parameters.sentiment_lookback_days + 10)
+    return request.start_date - timedelta(days=calendar_days)

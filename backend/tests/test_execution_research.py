@@ -16,16 +16,20 @@ from app.core.database import Base, get_db
 from app.main import app
 from app.models import (
     ExecutionBar,
+    ExecutionBarVersion,
     IndexPrice,
     NewsItem,
     PracticeRun,
     SentimentAnalysis,
+    SentimentVintage,
     Stock,
     TradingCalendar,
 )
 from app.schemas import ExecutionPolicy, PracticeRequest, StrategyParameters
+from app.services.corporate_actions import normalize_actions
 from app.services.execution import simulate_execution
 from app.services.execution_data import sync_execution_data
+from app.services.execution_walkforward import run_execution_walk_forward
 from app.services.practice import (
     inspect_snapshot,
     load_snapshot,
@@ -33,6 +37,7 @@ from app.services.practice import (
     run_practice,
     snapshot_digest,
 )
+from app.services.sentiment_history import append_vintage, capture_news
 from app.services.task_queue import enqueue_task
 from scripts.replay_practice import replay_bundle
 
@@ -308,6 +313,7 @@ def test_raw_execution_sync_converts_hands_and_thousands_to_shares_and_cny():
                 "adj_factor": [{"trade_date": day.strftime("%Y%m%d"), "adj_factor": 2}],
                 "stk_limit": [{"trade_date": day.strftime("%Y%m%d"), "up_limit": 11,
                                "down_limit": 9}],
+                "dividend": [],
             }[name]
     provider = SimpleNamespace(client=FakeClient(), source="tushare-pro",
                                _stock_ts_code=lambda value: value + ".SZ",
@@ -320,6 +326,8 @@ def test_raw_execution_sync_converts_hands_and_thousands_to_shares_and_cny():
         assert items[0].data["volume_shares"] == 12300
         assert items[0].data["amount_cny"] == 456000
         assert items[0].data["open"] == 10  # Not qfq 20.
+        versions = list(db.scalars(select(ExecutionBarVersion)))
+        assert len(versions) == 1  # A byte-for-byte equivalent re-sync is not a revision.
 
 
 def test_snapshot_api_offline_replay_and_tamper_detection():
@@ -385,3 +393,168 @@ def test_valid_model_review_records_actual_model_usage_and_known_evidence(monkey
     assert review["status"] == "completed"
     assert review["model"] == "test-model"
     assert review["usage"]["total_tokens"] == 123
+
+
+def corporate_fixture():
+    snapshot, request = fixture_data()
+    request.execution.rebalance_days = 60
+    days = snapshot["calendar"]
+    event = {"record_date": days[11], "ex_date": days[12], "pay_date": days[15],
+             "share_list_date": days[16], "announced_date": days[7],
+             "cash_per_share": 0.65, "shares_per_share": 0.1}
+    snapshot["corporate_actions"] = {"000001": [event]}
+    for bar in snapshot["bars"]["000001"][12:]:
+        bar.update(open=8.5, close=8.5, low=8.0, high=9.0, up_limit=9.35, down_limit=7.65,
+                   pre_close=8.5, adj_factor=10 / 8.5)
+    return snapshot, request
+
+
+def test_distributions_are_reconciled_and_only_settle_on_the_right_day():
+    snapshot, request = corporate_fixture()
+    report = inspect_snapshot(snapshot, request)
+    assert report["passed"], report
+    result = simulate_execution(snapshot, request)
+    ex = result["ledger"][2]
+    assert ex["positions"]["000001"] == 10_000
+    assert ex["locked_shares"]["000001"] == 1000
+    assert ex["dividend_receivable"] == 5200
+    assert ex["cash"] == 0
+    # 11,000 economic shares × 8.50 + 6,500 gross cash − 1,300 simulated tax.
+    assert ex["equity"] == 98_700
+    assert result["ledger"][5]["cash"] == 5200
+    assert result["ledger"][5]["dividend_receivable"] == 0
+    assert result["ledger"][6]["positions"]["000001"] == 11_000
+    assert result["ledger"][6]["equity"] == ex["equity"]
+    assert [event["type"] for event in result["corporate_actions"]] == [
+        "entitlement", "cash_credit", "share_credit"
+    ]
+
+
+def test_ex_date_buyer_does_not_receive_distribution():
+    snapshot, request = corporate_fixture()
+    request.start_date = date.fromisoformat(snapshot["calendar"][12])
+    assert not simulate_execution(snapshot, request)["corporate_actions"]
+
+
+def test_unexplained_rights_like_adjustment_and_conflicts_are_blocked():
+    snapshot, request = corporate_fixture()
+    event = snapshot["corporate_actions"]["000001"][0]
+    event["cash_per_share"] = 0.30
+    problems = inspect_snapshot(snapshot, request)["problems"]
+    assert "000001:corporate_action_factor_mismatch" in problems
+    snapshot["corporate_actions"]["000001"].append({**event, "cash_per_share": 0.65})
+    assert "000001:corporate_action_conflicting_source" in inspect_snapshot(snapshot, request)[
+        "problems"]
+
+
+def test_tushare_identical_implementations_are_not_double_counted():
+    base = {"div_proc": "实施", "record_date": "20260625", "ex_date": "20260626",
+            "pay_date": "20260626", "ann_date": "20260417", "imp_ann_date": "20260622",
+            "stk_div": 0, "cash_div_tax": 28.02423}
+    results = normalize_actions([base, {**base, "ann_date": "20260612"},
+                                 {**base, "div_proc": "预案"}])
+    assert len(results) == 1
+    assert results[0]["cash_per_share"] == 28.02423
+    assert results[0]["record_date"] == "2026-06-25"
+
+
+def test_walk_forward_keeps_book_and_training_ends_before_every_test():
+    snapshot, request = fixture_data()
+    request = PracticeRequest(**{**request.model_dump(), "walk_forward": {
+        "train_sessions": 20, "test_sessions": 10, "momentum_windows": [5, 6]
+    }})
+    request.execution.minimum_commission = 5
+    result = run_execution_walk_forward(snapshot, request)
+    assert result["status"] == "completed"
+    assert len(result["windows"]) == 7
+    assert all(fold["train_end"] < fold["test_start"] for fold in result["windows"])
+    assert result["windows"][1]["starting_positions"]["000001"] != 0
+    assert result["windows"][1]["starting_equity"] == result["windows"][0]["ending_equity"]
+    assert result["windows"][0]["first_session_costs"] == 5
+    assert result["windows"][1]["first_session_costs"] == 0
+    changed = deepcopy(snapshot)
+    for bar in changed["bars"]["000001"][30:]:
+        bar.update(open=9.5, close=9.5)
+    revised = run_execution_walk_forward(changed, request)
+    assert result["windows"][0]["candidates"] == revised["windows"][0]["candidates"]
+
+
+def test_walk_forward_forced_parameter_swap_sells_then_buys_with_costs(monkeypatch):
+    snapshot, request = fixture_data()
+    snapshot["bars"]["000002"] = deepcopy(snapshot["bars"]["000001"])
+    dates = snapshot["calendar"]
+    request = PracticeRequest(**{**request.model_dump(), "symbols": ["000001", "000002"],
+                                "walk_forward": {"train_sessions": 20, "test_sessions": 10,
+                                                 "momentum_windows": [5, 10]}})
+    request.execution.minimum_commission = 5
+    # Arrange different winners for the two candidate windows at the second test boundary.
+    b = snapshot["bars"]["000002"]
+    b[39].update(close=10.25)
+    b[29].update(close=9.25)
+    b[34].update(close=10.9)
+
+    def controlled_training(data, req, **kwargs):
+        if "parameter_schedule" in kwargs:
+            return simulate_execution(data, req, **kwargs)
+        best = 5 if str(req.start_date) == dates[10] else 10
+        return {"metrics": {"filled_orders": 1, "total_return": 0,
+                            "sharpe_ratio": float(req.parameters.momentum_window == best)}}
+
+    monkeypatch.setattr(
+        "app.services.execution_walkforward.simulate_execution", controlled_training
+    )
+    report = run_execution_walk_forward(snapshot, request)
+    second = report["windows"][1]
+    assert second["starting_positions"]["000001"] > 0
+    assert second["selected_window"] == 10
+    fills = [row for row in report["execution"]["orders"]
+             if row["date"] == second["test_start"] and row["filled"]]
+    assert [(row["side"], row["symbol"]) for row in fills] == [
+        ("sell", "000001"), ("buy", "000002")
+    ]
+    assert second["first_session_costs"] == 10
+
+
+def test_immutable_news_versions_are_selected_by_decision_time_and_model():
+    snapshot, request = fixture_data()
+    days = snapshot["calendar"]
+    request.parameters.sentiment_threshold = 0.5
+    initial = {"id": 8, "symbol": "000001", "source": "notice", "model": "model-a",
+               "published_at": f"{days[9]}T10:00:00+08:00",
+               "available_at": f"{days[9]}T11:00:00+08:00", "score": 1, "confidence": 1}
+    snapshot["events"] = [initial, {**initial, "model": "model-b", "score": -1,
+                                   "available_at": f"{days[10]}T11:00:00+08:00"}]
+    baseline = simulate_execution(snapshot, request)
+    assert baseline["orders"][0]["side"] == "buy"
+    assert baseline["orders"][1]["side"] == "sell"
+    request.sentiment_model = "model-a"
+    fixed_model = simulate_execution(snapshot, request)
+    assert fixed_model["ledger"][1]["positions"]["000001"] > 0
+
+
+def test_snapshot_reads_old_raw_revision_and_archived_article_without_exposing_content():
+    snapshot, request = fixture_data()
+    with memory_session() as db:
+        save_snapshot(db, snapshot)
+        bar = db.scalar(select(ExecutionBar).order_by(ExecutionBar.trade_date))
+        db.add(ExecutionBarVersion(symbol=bar.symbol, trade_date=bar.trade_date,
+                                   data=bar.data, observed_at=datetime(2025, 6, 1)))
+        bar.data = {**bar.data, "close": 11}
+        bar.updated_at = datetime(2025, 6, 5)
+        db.add(Stock(symbol="000001"))
+        news = NewsItem(symbol="000001", title="original", content="Original archived body",
+                        published_at=datetime(2025, 1, 20, 10), content_hash="history",
+                        fetched_at=datetime(2025, 1, 20, 3))
+        db.add(news)
+        db.flush()
+        analysis = SentimentAnalysis(model="model-a", score=1, confidence=1,
+                                     label="利好", analyzed_at=datetime(2025, 1, 20, 4))
+        append_vintage(db, capture_news(news), analysis, provenance="captured_input")
+        db.delete(news)
+        db.commit()
+        request.data_as_of = pd.Timestamp("2025-06-03T00:00:00Z").to_pydatetime()
+        result = load_snapshot(db, request)
+        assert result["bars"]["000001"][0]["close"] == 10
+        assert result["events"][0]["model"] == "model-a"
+        assert "content" not in result["events"][0]
+        assert db.scalar(select(SentimentVintage)).data["content"] == "Original archived body"

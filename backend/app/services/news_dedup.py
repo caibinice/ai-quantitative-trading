@@ -13,6 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
 from app.models import NewsItem
+from app.services.sentiment_history import archive_legacy, retire_news
 
 DEDUP_THRESHOLD = 0.90
 MAX_EVENT_GAP_HOURS = 72
@@ -167,6 +168,8 @@ def deduplicate_persisted_news(
         if canonical is None:
             bucket.append(item)
             continue
+        archive_legacy(db, canonical)
+        retire_news(db, item)
         _merge_news_fields(canonical, item)
         db.delete(item)
         removed += 1

@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from app.core.config import Settings, get_settings
 from app.models import NewsItem, SentimentAnalysis, utcnow
 from app.services.news_dedup import deduplicate_persisted_news
+from app.services.sentiment_history import append_vintage, archive_legacy, capture_news
 
 POSITIVE_WORDS = (
     "增长",
@@ -165,7 +166,7 @@ class SentimentAnalyzer:
         if not force:
             query = query.where(~NewsItem.sentiment.has())
         items = list(db.scalars(query.limit(limit)).all())
-        pending = [(item.id, item.title, item.content, item.kind) for item in items]
+        pending = [capture_news(item) for item in items]
 
         # The LLM phase can take many minutes. End the read transaction now so
         # the worker does not keep a remote MySQL connection checked out and
@@ -175,18 +176,25 @@ class SentimentAnalyzer:
         for offset in range(0, len(pending), write_batch_size):
             batch = pending[offset : offset + write_batch_size]
             results = [
-                (news_id, self.analyze(title, content, kind))
-                for news_id, title, content, kind in batch
+                (item, self.analyze(item["title"], item["content"], item["kind"]))
+                for item in batch
             ]
 
-            news_ids = [news_id for news_id, _result in results]
+            news_ids = [item["id"] for item, _result in results]
+            current = {item.id: item for item in db.scalars(
+                select(NewsItem).where(NewsItem.id.in_(news_ids)).with_for_update()
+            )}
             existing = {
                 item.news_id: item
                 for item in db.scalars(
                     select(SentimentAnalysis).where(SentimentAnalysis.news_id.in_(news_ids))
                 ).all()
             }
-            for news_id, result in results:
+            for item, result in results:
+                news_id = item["id"]
+                if news_id not in current:
+                    continue  # A concurrently retired article must not be resurrected.
+                archive_legacy(db, current[news_id])
                 analysis = existing.get(news_id) or SentimentAnalysis(news_id=news_id)
                 analysis.label = result.label
                 analysis.score = result.score
@@ -197,6 +205,7 @@ class SentimentAnalyzer:
                 # A forced re-analysis is available NOW, never at the previous model's timestamp.
                 analysis.analyzed_at = utcnow()
                 db.add(analysis)
+                append_vintage(db, item, analysis, provenance="captured_input")
             # Save partial progress in small statements. If a later upstream or
             # database call fails, earlier analyzed batches remain available.
             db.commit()

@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import Settings
 from app.core.database import Base
-from app.models import NewsItem, SentimentAnalysis
+from app.models import NewsItem, SentimentAnalysis, SentimentVintage
 from app.services.sentiment import SentimentAnalyzer, SentimentResult, _extract_json
 
 
@@ -182,3 +182,8 @@ def test_forced_reanalysis_advances_model_availability(monkeypatch) -> None:
         analyzer.analyze_pending(db, force=True)
         assert news.sentiment.model == "new-model"
         assert news.sentiment.analyzed_at > datetime(2025, 1, 2)
+        versions = list(db.scalars(select(SentimentVintage).order_by(SentimentVintage.id)))
+        assert [item.data["model"] for item in versions] == ["old-model", "new-model"]
+        assert versions[0].data["provenance"] == "legacy_current"
+        assert versions[1].data["provenance"] == "captured_input"
+        assert versions[1].data["title"] == "原始事件"

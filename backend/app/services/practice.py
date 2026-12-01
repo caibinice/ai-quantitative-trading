@@ -5,7 +5,7 @@ import hashlib
 import json
 import math
 import time
-from datetime import timedelta
+from datetime import UTC, timedelta
 from pathlib import Path
 from typing import Literal
 
@@ -18,25 +18,32 @@ from sqlalchemy.orm import Session
 from app.core.config import get_settings
 from app.core.time import beijing_iso, utc_iso
 from app.models import (
+    CompanyActionFeed,
     ExecutionBar,
+    ExecutionBarVersion,
     IndexPrice,
     NewsItem,
     PracticeRun,
     SentimentAnalysis,
+    SentimentVintage,
     TradingCalendar,
     utcnow,
 )
 from app.schemas import PracticeRequest
+from app.services.corporate_actions import action_problems
 from app.services.execution import ENGINE_VERSION, simulate_execution
+from app.services.execution_data import warmup_start
+from app.services.execution_walkforward import run_execution_walk_forward
 from app.services.sentiment import _can_retry_with_backup, _extract_json
 
-WORKFLOW_VERSION = "evidence-research-v1"
+WORKFLOW_VERSION = "evidence-research-v2"
 
 
 def engine_fingerprint() -> str:
     root = Path(__file__).resolve().parents[1]
     # Normalize checkout line endings; include shared metric and validation code as well.
-    names = ("services/execution.py", "services/backtest.py", "schemas.py")
+    names = ("services/execution.py", "services/backtest.py", "services/corporate_actions.py",
+             "services/execution_walkforward.py", "services/practice.py", "schemas.py")
     sources = [root / name for name in names]
     return hashlib.sha256("\n".join(path.read_text(encoding="utf-8")
                                     for path in sources).encode()).hexdigest()
@@ -48,22 +55,56 @@ def snapshot_digest(snapshot: dict) -> str:
 
 
 def load_snapshot(db: Session, request: PracticeRequest) -> dict:
-    start = request.start_date - timedelta(days=request.parameters.momentum_window * 2 + 30)
+    start = warmup_start(request)
     calendars = db.scalars(select(TradingCalendar).where(
         TradingCalendar.trade_date >= start, TradingCalendar.trade_date <= request.end_date
     ).order_by(TradingCalendar.trade_date)).all()
     bars: dict[str, list] = {symbol: [] for symbol in sorted(request.symbols)}
-    for item in db.scalars(select(ExecutionBar).where(
+    bar_query = select(ExecutionBar).where(
         ExecutionBar.symbol.in_(request.symbols), ExecutionBar.trade_date >= start,
         ExecutionBar.trade_date <= request.end_date,
-    ).order_by(ExecutionBar.symbol, ExecutionBar.trade_date)):
-        bars[item.symbol].append({"date": item.trade_date.isoformat(), **item.data})
+    )
+    as_of = request.data_as_of
+    if as_of is not None:
+        as_of = as_of.astimezone(UTC).replace(tzinfo=None)
+        bar_query = bar_query.where(ExecutionBar.updated_at <= as_of)
+    bar_map = {(item.symbol, item.trade_date): {**item.data,
+               "observed_at": utc_iso(item.updated_at)} for item in db.scalars(bar_query)}
+    if as_of is not None:
+        for version in db.scalars(select(ExecutionBarVersion).where(
+            ExecutionBarVersion.symbol.in_(request.symbols),
+            ExecutionBarVersion.trade_date.between(start, request.end_date),
+            ExecutionBarVersion.observed_at <= as_of,
+        ).order_by(ExecutionBarVersion.observed_at, ExecutionBarVersion.id)):
+            bar_map[(version.symbol, version.trade_date)] = {
+                **version.data, "observed_at": utc_iso(version.observed_at)}
+    for (symbol, day), data in sorted(bar_map.items()):
+        bars[symbol].append({"date": day.isoformat(), **data})
+    actions = {item.symbol: [event for event in item.events
+                            if str(request.start_date) <= event["ex_date"] <= str(request.end_date)]
+               for item in db.scalars(select(CompanyActionFeed)
+                                      .where(CompanyActionFeed.symbol.in_(request.symbols)))}
     events = []
+    archived_keys = set()
+    for vintage in db.scalars(select(SentimentVintage).where(
+        SentimentVintage.symbol.in_(request.symbols), SentimentVintage.published_at >= start,
+        SentimentVintage.published_at < request.end_date + timedelta(days=1),
+    ).order_by(SentimentVintage.available_at, SentimentVintage.id)):
+        data = vintage.data
+        archived_keys.add((vintage.news_id, data["content_hash"]))
+        # Store raw material server-side only; the downloadable experiment needs just evidence.
+        events.append({k: data[k] for k in (
+            "id", "symbol", "published_at", "score", "confidence", "model", "source",
+            "source_url", "content_hash", "provenance", "fetched_at",
+        )} | {"available_at": utc_iso(vintage.available_at), "version_id": vintage.id,
+              "retired": data.get("retired", False)})
     for news, analysis in db.execute(select(NewsItem, SentimentAnalysis).join(
         SentimentAnalysis, SentimentAnalysis.news_id == NewsItem.id
     ).where(NewsItem.symbol.in_(request.symbols), NewsItem.published_at >= start,
             NewsItem.published_at < request.end_date + timedelta(days=1))
             .order_by(NewsItem.id)):
+        if (news.id, news.content_hash) in archived_keys:
+            continue
         published = beijing_iso(news.published_at, naive_is_beijing=True)
         available = max(pd.Timestamp(published), pd.Timestamp(utc_iso(news.fetched_at)),
                         pd.Timestamp(utc_iso(analysis.analyzed_at)))
@@ -71,7 +112,7 @@ def load_snapshot(db: Session, request: PracticeRequest) -> dict:
                        "available_at": available.isoformat(), "score": analysis.score,
                        "confidence": analysis.confidence, "model": analysis.model,
                        "source": news.source, "source_url": news.source_url,
-                       "content_hash": news.content_hash})
+                       "content_hash": news.content_hash, "provenance": "legacy_current"})
     benchmark = [{"date": item.trade_date.isoformat(), "close": item.close,
                   "source": item.source} for item in db.scalars(select(IndexPrice).where(
         IndexPrice.symbol == request.parameters.benchmark_symbol, IndexPrice.trade_date >= start,
@@ -80,7 +121,7 @@ def load_snapshot(db: Session, request: PracticeRequest) -> dict:
     return {"calendar": [str(item.trade_date) for item in calendars if item.is_open],
             "calendar_records": [{"date": str(item.trade_date), "is_open": item.is_open,
                                    "source": item.source} for item in calendars],
-            "bars": bars, "events": events, "benchmark": benchmark,
+            "bars": bars, "events": events, "benchmark": benchmark, "corporate_actions": actions,
             "engine_version": ENGINE_VERSION, "workflow_version": WORKFLOW_VERSION,
             "engine_fingerprint": engine_fingerprint(),
             "request": request.model_dump(mode="json")}
@@ -105,17 +146,10 @@ def inspect_snapshot(snapshot: dict, request: PracticeRequest) -> dict:
         coverage[symbol] = round(len(usable) / len(dates), 4) if dates else 0
         if coverage[symbol] < 0.95:
             problems.append(f"{symbol}:execution_coverage_below_95pct")
-        if len([bar for bar in bars if bar["date"] < str(request.start_date)]) <= (
-            request.parameters.momentum_window
-        ):
+        min_warmup = max([request.parameters.momentum_window, *(
+            request.walk_forward.momentum_windows if request.walk_forward else [])])
+        if len([bar for bar in bars if bar["date"] < str(request.start_date)]) <= min_warmup:
             problems.append(f"{symbol}:insufficient_warmup")
-        factors = [bar.get("adj_factor") for bar in bars if bar["date"] >= str(request.start_date)]
-        prior = [bar.get("adj_factor") for bar in bars if bar["date"] < str(request.start_date)]
-        if prior:
-            factors.insert(0, prior[-1])
-        if len(set(factors)) > 1:
-            # Do not invent dividend cash or split shares from a qfq return factor.
-            problems.append(f"{symbol}:corporate_action_requires_cash_share_ledger")
         for bar in bars:
             fields = ("open", "high", "low", "close", "adj_factor")
             if any(not isinstance(bar.get(field), int | float) or not math.isfinite(bar[field])
@@ -144,6 +178,11 @@ def inspect_snapshot(snapshot: dict, request: PracticeRequest) -> dict:
                 bar["high"] > bar["up_limit"] + 0.011):
                 problems.append(f"{symbol}:ohlc_outside_price_limits")
                 break
+        else:
+            problems.extend(f"{symbol}:{problem}" for problem in action_problems(
+                bars, snapshot.get("corporate_actions", {}).get(symbol, []),
+                snapshot["calendar"], str(request.start_date), str(request.end_date),
+            ))
     benchmark_dates = {row["date"] for row in snapshot["benchmark"]
                        if row["close"] > 0 and math.isfinite(row["close"])
                        and "demo" not in row["source"].lower()}
@@ -163,7 +202,9 @@ def inspect_snapshot(snapshot: dict, request: PracticeRequest) -> dict:
 class ReviewClaim(BaseModel):
     model_config = ConfigDict(extra="forbid")
     text: str = Field(min_length=1, max_length=500)
-    evidence_ids: list[Literal["data_quality", "execution", "ablation", "stress", "risk_gate"]] = (
+    evidence_ids: list[Literal[
+        "data_quality", "execution", "ablation", "stress", "risk_gate", "walk_forward"
+    ]] = (
         Field(min_length=1, max_length=5)
     )
 
@@ -243,7 +284,11 @@ def run_practice(db: Session, request: PracticeRequest, task_id: int) -> Practic
             public_output = ({"metrics": output["metrics"],
                               "order_count": len(output["orders"]),
                               "rejection_reasons": output["rejection_reasons"]}
-                             if "orders" in output else output)
+                             if "orders" in output else
+                             {"status": output["status"], "windows": output["windows"],
+                              "metrics": output["execution"]["metrics"]}
+                             if name == "walk_forward" and output["status"] == "completed"
+                             else output)
             event = {**event, "status": "completed", "output": public_output}
         except Exception as exc:
             event = {**event, "status": "failed", "error": type(exc).__name__}
@@ -263,6 +308,8 @@ def run_practice(db: Session, request: PracticeRequest, task_id: int) -> Practic
         run.snapshot_hash = snapshot_digest(run.snapshot)
         db.commit()
     snapshot = run.snapshot
+    if snapshot["engine_fingerprint"] != engine_fingerprint():
+        raise ValueError("冻结快照使用其他执行引擎版本；请创建新实验，旧快照仍可离线复现")
     quality = node("data_quality", lambda: inspect_snapshot(snapshot, request))
     if not quality["passed"]:
         run.status = "blocked"
@@ -272,11 +319,16 @@ def run_practice(db: Session, request: PracticeRequest, task_id: int) -> Practic
         ablation = node("ablation", lambda: simulate_execution(snapshot, request,
                                                                use_sentiment=False))
         stress = node("stress", lambda: simulate_execution(snapshot, request, cost_multiplier=2))
-        usable_events = [event for event in snapshot["events"]
+        walk = node("walk_forward", lambda: run_execution_walk_forward(snapshot, request)
+                    ) if request.walk_forward else None
+        model_filter = request.sentiment_model
+        usable_events = {event.get("content_hash") or event["id"] for event in snapshot["events"]
                          if not event["model"].startswith("heuristic")
+                         and not event.get("retired")
+                         and (not model_filter or event["model"] == model_filter)
                          and "demo" not in event["source"].lower()
                          and pd.Timestamp(event["available_at"]) <= pd.Timestamp(
-                             f"{request.end_date}T15:00:00+08:00")]
+                             f"{request.end_date}T15:00:00+08:00")}
         reasons = []
         if quality["sessions"] < 60:
             reasons.append("fewer_than_60_validation_sessions")
@@ -285,7 +337,7 @@ def run_practice(db: Session, request: PracticeRequest, task_id: int) -> Practic
         if execution["metrics"]["risk_stop"]:
             reasons.append("drawdown_circuit_breaker_triggered")
         last = execution["ledger"][-1]
-        if any(quantity and not any(bar["date"] == last["date"]
+        if any((quantity or last["locked_shares"][symbol]) and not any(bar["date"] == last["date"]
                                    for bar in snapshot["bars"][symbol])
                for symbol, quantity in last["positions"].items()):
             reasons.append("stale_final_position_marks")
@@ -294,6 +346,12 @@ def run_practice(db: Session, request: PracticeRequest, task_id: int) -> Practic
         uplift = execution["metrics"]["total_return"] - ablation["metrics"]["total_return"]
         if not usable_events or uplift <= 0:
             reasons.append("ai_incremental_value_not_demonstrated")
+        if walk is None:
+            reasons.append("execution_walk_forward_not_requested")
+        elif (walk["status"] != "completed"
+                                 or walk["execution"]["metrics"]["total_return"] <= 0
+                                 or walk["execution"]["metrics"]["risk_stop"]):
+            reasons.append("execution_walk_forward_not_validated")
         gate = node("risk_gate", lambda: {
             "id": "risk_gate", "passed": not reasons, "reasons": reasons,
             "ai_return_uplift": round(uplift, 6), "available_model_events": len(usable_events),
@@ -302,13 +360,17 @@ def run_practice(db: Session, request: PracticeRequest, task_id: int) -> Practic
         })
         evidence = {"data_quality": quality, "execution": execution["metrics"],
                     "ablation": ablation["metrics"], "stress": stress["metrics"], "risk_gate": gate}
+        if walk is not None:
+            evidence["walk_forward"] = ({"status": "completed", "windows": len(walk["windows"]),
+                                        **walk["execution"]["metrics"]}
+                                        if walk["status"] == "completed" else walk)
         review = node("evidence_review", lambda: review_evidence(evidence)
                       if request.ai_review else {"status": "skipped", "model": None,
                                                 "reason": "not_requested"})
         run.result = {"evidence": evidence, "execution": execution,
                       "comparisons": {"without_ai": ablation["metrics"],
                                       "double_cost": stress["metrics"]},
-                      "review": review, "decision": gate["next_stage"]}
+                      "review": review, "decision": gate["next_stage"], "walk_forward": walk}
         run.status = "completed"
     run.finished_at = utcnow()
     db.commit()

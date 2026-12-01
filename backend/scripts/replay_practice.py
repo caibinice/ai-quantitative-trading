@@ -7,6 +7,7 @@ from pathlib import Path
 
 from app.schemas import PracticeRequest
 from app.services.execution import ENGINE_VERSION, simulate_execution
+from app.services.execution_walkforward import run_execution_walk_forward
 from app.services.practice import engine_fingerprint, inspect_snapshot, snapshot_digest
 
 
@@ -24,7 +25,9 @@ def replay_bundle(bundle: dict) -> dict:
         return {"status": "blocked", "data_quality": quality}
     return {"status": "completed", "execution": simulate_execution(snapshot, request),
             "without_ai": simulate_execution(snapshot, request, use_sentiment=False)["metrics"],
-            "double_cost": simulate_execution(snapshot, request, cost_multiplier=2)["metrics"]}
+            "double_cost": simulate_execution(snapshot, request, cost_multiplier=2)["metrics"],
+            "walk_forward": run_execution_walk_forward(snapshot, request)
+            if request.walk_forward else None}
 
 
 def main():

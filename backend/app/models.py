@@ -333,6 +333,37 @@ class ExecutionBar(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
 
 
+class ExecutionBarVersion(Base):
+    __tablename__ = "aq_execution_bar_versions"
+    __table_args__ = (Index("ix_aq_execution_revision", "symbol", "trade_date", "observed_at"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    symbol: Mapped[str] = mapped_column(String(16))
+    trade_date: Mapped[date] = mapped_column(Date)
+    observed_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    data: Mapped[dict[str, Any]] = mapped_column(JSON)
+
+
+class CompanyActionFeed(Base):
+    __tablename__ = "aq_company_action_feeds"
+
+    symbol: Mapped[str] = mapped_column(String(16), primary_key=True)
+    events: Mapped[list[dict[str, Any]]] = mapped_column(JSON)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
+
+
+class SentimentVintage(Base):
+    __tablename__ = "aq_sentiment_vintages"
+    __table_args__ = (Index("ix_aq_vintage_selection", "symbol", "published_at", "available_at"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    news_id: Mapped[int] = mapped_column(Integer, index=True)  # No cascade from mutable feed.
+    symbol: Mapped[str | None] = mapped_column(String(16))
+    published_at: Mapped[datetime] = mapped_column(DateTime)  # Beijing wall time, like NewsItem.
+    available_at: Mapped[datetime] = mapped_column(DateTime)  # UTC, like analyzed_at.
+    data: Mapped[dict[str, Any]] = mapped_column(JSON)
+
+
 class PracticeRun(Base):
     __tablename__ = "aq_practice_runs"
 

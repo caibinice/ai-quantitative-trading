@@ -223,6 +223,22 @@ class ExecutionPolicy(BaseModel):
     cash_buffer: float = Field(default=0.05, ge=0, le=0.5)
     rebalance_days: int = Field(default=5, ge=1, le=60)
     max_drawdown: float = Field(default=0.15, gt=0, le=0.8)
+    dividend_withholding_rate: float = Field(default=0.20, ge=0, le=0.30)
+
+
+class ExecutionWalkForwardPolicy(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    train_sessions: int = Field(default=60, ge=20, le=250)
+    test_sessions: int = Field(default=20, ge=5, le=100)
+    momentum_windows: list[int] = Field(default_factory=lambda: [10, 20, 40],
+                                        min_length=1, max_length=6)
+
+    @field_validator("momentum_windows")
+    @classmethod
+    def validate_windows(cls, value: list[int]) -> list[int]:
+        if any(not 5 <= window <= 250 for window in value):
+            raise ValueError("动量候选必须在 5 到 250 之间")
+        return sorted(set(value))
 
 
 class PracticeRequest(BacktestRequest):
@@ -231,6 +247,16 @@ class PracticeRequest(BacktestRequest):
     symbols: list[str] = Field(min_length=1, max_length=30)
     execution: ExecutionPolicy = Field(default_factory=ExecutionPolicy)
     ai_review: bool = False
+    sentiment_model: str | None = Field(default=None, min_length=1, max_length=120)
+    data_as_of: datetime | None = None
+    walk_forward: ExecutionWalkForwardPolicy | None = None
+
+    @field_validator("data_as_of")
+    @classmethod
+    def require_timezone(cls, value: datetime | None) -> datetime | None:
+        if value is not None and value.utcoffset() is None:
+            raise ValueError("行情版本截止时间必须带时区")
+        return value
 
     @field_validator("symbols")
     @classmethod

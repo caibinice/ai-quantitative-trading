@@ -10,6 +10,7 @@ export interface ExecutionPolicy {
   cash_buffer: number
   rebalance_days: number
   max_drawdown: number
+  dividend_withholding_rate: number
 }
 
 export interface PracticeRequest {
@@ -20,6 +21,9 @@ export interface PracticeRequest {
   parameters: StrategyParameters
   execution: ExecutionPolicy
   ai_review: boolean
+  sentiment_model?: string | null
+  data_as_of?: string | null
+  walk_forward?: { train_sessions: number; test_sessions: number; momentum_windows: number[] } | null
 }
 
 export interface ExecutionOrder {
@@ -34,6 +38,16 @@ export interface PracticeEvent {
   output?: Record<string, unknown>; error?: string
 }
 
+interface ExecutionResult {
+  metrics: Record<string, number | boolean>
+  engine_version?: string
+  equity_curve: { date: string; equity: number; benchmark: number; drawdown: number }[]
+  orders: ExecutionOrder[]
+  ledger: { date: string; cash: number; market_value: number; equity: number; positions: Record<string, number>; risk_stop: boolean }[]
+  rejection_reasons: Record<string, number>
+  corporate_actions?: Array<Record<string, string | number>>
+}
+
 export interface PracticeRun {
   id: number; task_id: number; status: string; request: PracticeRequest
   snapshot_hash: string; created_at: string; finished_at: string | null; decision?: string
@@ -44,13 +58,17 @@ export interface PracticeRun {
       data_quality: { passed: boolean; problems: string[]; sessions: number; coverage: Record<string, number> }
       risk_gate?: { passed: boolean; reasons: string[]; ai_return_uplift: number; available_model_events: number; live_trading_approved: boolean }
     }
-    execution?: {
-      metrics: Record<string, number | boolean>
-      equity_curve: { date: string; equity: number; benchmark: number; drawdown: number }[]
-      orders: ExecutionOrder[]
-      ledger: { date: string; cash: number; market_value: number; equity: number; positions: Record<string, number>; risk_stop: boolean }[]
-      rejection_reasons: Record<string, number>
-    }
+    execution?: ExecutionResult
+    walk_forward?: {
+      status: string; available_sessions?: number; required_sessions?: number
+      required_fits?: number; max_fits?: number
+      unused_tail_sessions?: number; execution?: ExecutionResult
+      windows?: Array<{
+        train_start: string; train_end: string; test_start: string; test_end: string
+        selected_window: number; starting_cash: number; starting_equity: number
+        starting_positions: Record<string, number>; ending_equity: number; first_session_costs: number
+      }>
+    } | null
     comparisons?: { without_ai: Record<string, number>; double_cost: Record<string, number> }
     review?: { status: string; model: string | null; summary?: string; reason?: string; prompt_version?: string; claims?: { text: string; evidence_ids: string[] }[]; next_experiments?: string[] }
   }
