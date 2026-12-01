@@ -9,6 +9,7 @@ test.beforeEach(async ({ page, context, baseURL }) => {
 })
 
 test('reconcile both order scenarios and navigate to a booked account', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('ai-quant-theme', 'light'))
   const portfolio = { id: 1, name: 'Test book', active: true, config: { symbols: ['000001'] } }
   await page.route('**/api/paper', route => route.fulfill({ json: [portfolio] }))
   await page.route('**/api/paper/1', route => route.fulfill({ json: {
@@ -42,6 +43,23 @@ test('reconcile both order scenarios and navigate to a booked account', async ({
   await expect(page.getByText('1 / 60')).toBeVisible()
   await expect(page.getByRole('row', { name: /000001.*600.*400.*0.*-200/ })).toBeVisible()
   await expect(page.getByText('66.67%')).toBeVisible()
+  for (const theme of ['light', 'dark']) {
+    if (theme === 'dark') await page.locator('.theme-toggle').click()
+    await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
+    const contrast = await page.locator('.audit-metrics strong').first().evaluate(el => {
+      const luminance = (css: string) => {
+        const [r, g, b] = css.match(/[\d.]+/g)!.slice(0, 3).map(Number).map(channel => {
+          const x = channel / 255
+          return x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4
+        })
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b
+      }
+      const fg = luminance(getComputedStyle(el).color)
+      const bg = luminance(getComputedStyle(el.parentElement!).backgroundColor)
+      return (Math.max(fg, bg) + 0.05) / (Math.min(fg, bg) + 0.05)
+    })
+    expect(contrast).toBeGreaterThanOrEqual(4.5)
+  }
   await expect(page.getByText(/现金、整手或容量约束/)).toBeVisible()
   await expect(page.locator('.practice-result canvas').first()).toBeVisible()
   await expect(page.getByRole('textbox', { name: '组合名称' })).toBeHidden()
