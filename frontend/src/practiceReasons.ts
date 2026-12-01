@@ -1,6 +1,8 @@
 import { tr } from './i18n'
 
 const reasons: Record<string, string> = {
+  candidate_seed_mismatch: '起始日历、成分版本或权重前十与候选不符，请重新生成候选',
+  daily_turnover_budget: '达到单日双边换手预算', missing_prior_month_membership: '缺少信号日上月末的沪深300成分',
   stock_bonus_tax_basis_unverified: '送股的计税面值缺少公告依据',
   rights_halt_conflicts_with_traded_bar: '配股停牌记录与实际行情冲突',
   dividend_tax_policy_period_unsupported: '持有期差别计税仅覆盖 2015-09-08 起的规则',

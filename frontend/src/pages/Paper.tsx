@@ -1,3 +1,4 @@
+import { RiskLedger, TurnoverInput, type RiskRow } from '../components/UniverseRisk'
 import { useEffect, useState } from 'react'
 import ReactECharts from '../components/Chart'
 import { api, formatNumber } from '../api'
@@ -15,7 +16,7 @@ interface Portfolio {
 interface SessionRow {
   date: string; frozen_at: string; benchmark_equity: number
   signal: { rebalance: boolean; execution_date: string; targets: Record<string, number>; input_hash: string }
-  ledger: { cash: number; equity: number; positions: Record<string, number> }
+  ledger: Partial<RiskRow> & { cash: number; equity: number; positions: Record<string, number> }
   orders: Array<{ filled: number }>
   corporate_actions: Array<Record<string, unknown>>
 }
@@ -44,6 +45,7 @@ export function Paper() {
   const [busy, setBusy] = useState(false)
   const [name, setName] = useState('')
   const [symbols, setSymbols] = useState('000001, 002594, 600519')
+  const [cap, setCap] = useState<number | null>(null)
   const [capital, setCapital] = useState(100000)
 
   useEffect(() => {
@@ -85,6 +87,7 @@ export function Paper() {
       const result = await api<Portfolio>('/paper', { method: 'POST', body: JSON.stringify({
         name: name.trim() || tr('A 股动量与舆情纸面组合'), symbols: symbols.split(/[\s,，]+/).filter(Boolean),
         parameters: { initial_capital: capital },
+        ...(cap !== null ? { execution: { daily_turnover_cap: cap, dividend_tax_mode: 'cn_individual_fifo' } } : {}),
       }) })
       setItems((rows) => [result, ...rows]); setId(result.id); setComparison(undefined)
     } catch (error) { setFeedback((error as Error).message) }
@@ -125,6 +128,7 @@ export function Paper() {
       <div className="panel-head"><div><h2>{selected.name}</h2><p>{selected.config.symbols.join(' · ')}</p></div></div>
       {selected.last_task?.error && <p className="inline-alert" role="status">{selected.last_task.error}</p>}
       <PaperAudit sample={selected.observation} audit={selected.audit} />
+      <RiskLedger rows={sessions.map(s => ({ ...s.ledger, date: s.date }))} />
       <div className="practice-coverage">
         <button className="button secondary" disabled={busy || !!taskId || !selected.active} onClick={() => action('run')}>{tr('排队执行日终任务')}</button>
         <button className="button secondary" disabled={busy} onClick={() => action('comparison')}>{tr('与修订后历史仿真对照')}</button>
@@ -162,6 +166,7 @@ export function Paper() {
         <label className="field"><span>{tr('组合名称')}</span><input value={name} onChange={(e) => setName(e.target.value)} maxLength={100} /></label>
         <label className="field"><span>{tr('股票池（沪深主板 / 创业板）')}</span><input required value={symbols} onChange={(e) => setSymbols(e.target.value)} /></label>
         <label className="field"><span>{tr('初始资金（元）')}</span><input type="number" min={1} required value={capital} onChange={(e) => setCapital(Number(e.target.value))} /></label>
+        <TurnoverInput value={cap} change={setCap} />
         <button className="button primary" disabled={busy}>{tr('创建并启用日终任务')}</button>
       </form>
     </details>

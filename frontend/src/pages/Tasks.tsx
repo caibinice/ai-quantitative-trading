@@ -17,7 +17,7 @@ const taskNames: Record<string, string> = {
   backtest: '历史回测',
   walk_forward: 'Walk-forward 验证',
   data_quality: '数据质量检查',
-  execution_sync: '执行行情同步',
+  execution_sync: '执行行情同步', universe_seed_sync: '起始成分与日历同步',
   practice_research: '实战研究工作流',
   paper_advance: '纸面组合日终记账',
 }

@@ -31,11 +31,12 @@ from app.models import (
 )
 from app.schemas import PracticeRequest
 from app.services.corporate_actions import action_problems
-from app.services.execution import ENGINE_VERSION, simulate_execution
+from app.services.execution import engine_version, simulate_execution
 from app.services.execution_data import warmup_start
 from app.services.execution_walkforward import run_execution_walk_forward
 from app.services.market_revisions import read_revisions
 from app.services.sentiment import _can_retry_with_backup, _extract_json
+from app.services.universe import MODE, frozen_reference, membership, seed_from_start
 
 WORKFLOW_VERSION = "evidence-research-v2"
 
@@ -45,7 +46,7 @@ def engine_fingerprint() -> str:
     # Normalize checkout line endings; include shared metric and validation code as well.
     names = ("services/execution.py", "services/backtest.py", "services/corporate_actions.py",
              "services/execution_walkforward.py", "services/practice.py",
-             "services/dividend_tax.py", "schemas.py")
+             "services/dividend_tax.py", "services/universe.py", "schemas.py")
     sources = [root / name for name in names]
     return hashlib.sha256("\n".join(path.read_text(encoding="utf-8")
                                     for path in sources).encode()).hexdigest()
@@ -99,7 +100,10 @@ def load_snapshot(db: Session, request: PracticeRequest) -> dict:
                                .where(CompanyActionFeed.symbol.in_(request.symbols))):
             actions.setdefault(feed.symbol, feed.events[:])
     bases = read_revisions(db, "bonus_basis", request.symbols, as_of=cutoff)
+    references = read_revisions(db, "cash_reference", request.symbols, as_of=cutoff)
     for symbol, entries in actions.items():
+        entries = [{**entry, "price_basis": references[symbol, entry["ex_date"]]}
+                   if (symbol, entry["ex_date"]) in references else entry for entry in entries]
         actions[symbol] = [{**entry, "bonus_par_value": basis["par_value"],
                             "bonus_basis_source": basis["source_url"]}
                            if (basis := bases.get((symbol, entry["ex_date"]))) else entry
@@ -153,7 +157,11 @@ def load_snapshot(db: Session, request: PracticeRequest) -> dict:
             "calendar_records": [calendar[day] for day in sorted(calendar)],
             "bars": bars, "events": events, "benchmark": [benchmark[d] for d in sorted(benchmark)],
             "corporate_actions": actions,
-            "engine_version": ENGINE_VERSION, "workflow_version": WORKFLOW_VERSION,
+            **({"reference": frozen_reference(db, request.symbols, lower, upper, cutoff)}
+               if request.universe_mode == MODE else {}),
+            **({"candidate_seed": seed_from_start(db, request.start_date, 10, cutoff)}
+               if request.seed_rule else {}),
+            "engine_version": engine_version(request), "workflow_version": WORKFLOW_VERSION,
             "engine_fingerprint": engine_fingerprint(),
             "request": request.model_dump(mode="json")}
 
@@ -162,6 +170,23 @@ def inspect_snapshot(snapshot: dict, request: PracticeRequest, *, min_sessions: 
     problems: list[str] = []
     dates = [day for day in snapshot["calendar"]
              if str(request.start_date) <= day <= str(request.end_date)]
+    reports = {}
+    if request.seed_rule:
+        seed = snapshot.get("candidate_seed") or {}
+        if (request.universe_mode != MODE or seed.get("status") != "ready"
+            or sorted(r["symbol"] for r in seed.get("members", [])) != sorted(request.symbols)):
+            problems.append("candidate_seed_mismatch")
+    if request.universe_mode == MODE:
+        calendar = snapshot["calendar"]
+        for i, day in enumerate(calendar):
+            if str(request.start_date) <= day <= str(request.end_date):
+                row = membership(snapshot, calendar[i-1]) if i else None
+                if row is None:
+                    problems.append("missing_prior_month_membership")
+                else:
+                    reports[row["date"]] = {"date": row["date"], "total": row["total_members"],
+                                            "eligible": sorted(row["weights"]),
+                                            "observed_at": row["observed_at"]}
     records = {row["date"]: row for row in snapshot["calendar_records"]}
     if any(str(day.date()) not in records for day in pd.date_range(
         request.start_date, request.end_date
@@ -235,7 +260,9 @@ def inspect_snapshot(snapshot: dict, request: PracticeRequest, *, min_sessions: 
                 and math.isfinite(event["confidence"]) and 0 <= event["confidence"] <= 1):
             problems.append("invalid_sentiment")
     return {"id": "data_quality", "passed": not problems,
-            "problems": sorted(set(problems)), "sessions": len(dates), "coverage": coverage}
+            "problems": sorted(set(problems)), "sessions": len(dates), "coverage": coverage,
+            **({"membership_reports": list(reports.values())} if request.universe_mode == MODE
+               else {})}
 
 
 class ReviewClaim(BaseModel):

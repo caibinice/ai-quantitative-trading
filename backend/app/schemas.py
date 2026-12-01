@@ -227,6 +227,8 @@ class ExecutionPolicy(BaseModel):
     dividend_withholding_rate: float = Field(default=0.20, ge=0, le=0.30)
     dividend_tax_mode: Literal["fixed", "cn_individual_fifo"] = "fixed"
     rights_policy: Literal["subscribe_if_funded", "skip"] = "subscribe_if_funded"
+    # Gross buys + sells, as a share of the previous close's NAV; no cap by default.
+    daily_turnover_cap: float | None = Field(default=None, gt=0, le=2)
 
 
 class RightsIssueInput(BaseModel):
@@ -293,6 +295,8 @@ class ExecutionWalkForwardPolicy(BaseModel):
 
 
 class PracticeRequest(BacktestRequest):
+    universe_mode: Literal["manual", "csi300_previous_month"] = "manual"
+    seed_rule: Literal["prior_month_top10"] | None = None
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     name: str = Field(default="实战研究实验", min_length=1, max_length=160)
     symbols: list[str] = Field(min_length=1, max_length=30)
@@ -328,6 +332,11 @@ class PracticeRequest(BacktestRequest):
         return value
 
 
+class SeedSyncRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    start_date: date = Field(ge=date(1990, 1, 1), le=date(2100, 12, 31))
+
+
 class PaperPortfolioRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: str = Field(default="A 股动量与舆情纸面组合", min_length=1, max_length=100)
@@ -336,6 +345,13 @@ class PaperPortfolioRequest(BaseModel):
     execution: ExecutionPolicy = Field(default_factory=lambda: ExecutionPolicy(
         dividend_tax_mode="cn_individual_fifo"))
     sentiment_model: str | None = Field(default=None, max_length=120)
+
+    @field_validator("execution", mode="before")
+    @classmethod
+    def keep_paper_tax_default(cls, value):
+        if isinstance(value, dict):
+            return {"dividend_tax_mode": "cn_individual_fifo", **value}
+        return value
 
     @field_validator("symbols")
     @classmethod

@@ -117,6 +117,8 @@ pwsh -File scripts/dev.ps1
 
 [收盘对账练习](https://caibinice.com/quant/learn/labs/execution-audit) 可独立于 11 个章节使用：核对新闻的可用时点，再按部分成交或整单拒绝计算持仓、现金和净值，最后到[纸面组合](https://caibinice.com/quant/paper)看同一口径的真实记录。
 
+[历史股票池与预算实操](docs/practical-quant-universe.md)：用起始信号的沪深 300 历史权重前十生成候选，逐月核对资格，并在成交账本里查看双边换手和行业市值。
+
 进度保存逻辑：
 
 - 浏览器先保留本地缓存，API 可用时同步到 MySQL 表 `aq_learning_progress`。

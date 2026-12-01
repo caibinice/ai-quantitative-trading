@@ -1019,3 +1019,15 @@ html[data-theme='light'] .ranking-warning.ok { color: #526d80; background: #eaf7
 .research-paths svg { color: var(--cyan); }
 .research-paths small { grid-column: 1 / -1; color: var(--muted); line-height: 1.55; }
 @media (max-width: 760px) { .research-paths { grid-template-columns: 1fr; gap: 7px; } }
+.universe-panel .table-scroll table, .risk-ledger .table-scroll table { min-width: 320px; }
+.universe-panel .button { margin-top: 8px; }
+.universe-panel p, .risk-ledger p, .field small { color: var(--muted); font-size: 13px; line-height: 1.7; }
+.practice-workspace .risk-ledger { padding: 12px 0; border-block: 1px solid var(--line); }
+.practice-workspace .risk-ledger summary { color: var(--text); font-size: 15px; font-weight: 700; }
+.risk-ledger .field { max-width: 260px; margin-bottom: 10px; }
+.practice-config .field, .universe-panel { min-width: 0; }
+.practice-config .field select { min-width: 0; width: 100%; max-width: 100%; }
+@media (max-width: 620px) {
+  .practice-policy-grid { grid-template-columns: minmax(0, 1fr); }
+  .universe-panel .button { max-width: 100%; height: auto; min-height: 38px; padding-block: 7px; }
+}

@@ -10,10 +10,26 @@ import pandas as pd
 
 from app.schemas import PracticeRequest, StrategyParameters
 from app.services.backtest import performance_from_returns
-from app.services.corporate_actions import money
+from app.services.corporate_actions import money, price_cash
 from app.services.dividend_tax import add_lot, allocate_dividend, sell_fifo
+from app.services.universe import MODE, membership, sector_weights
 
 ENGINE_VERSION = "daily-open-v3"
+
+
+def engine_version(request: PracticeRequest) -> str:
+    if request.universe_mode == MODE or request.execution.daily_turnover_cap is not None:
+        return "daily-open-v4-universe-budget"
+    return ENGINE_VERSION
+
+
+def sell_quantity(capacity: int, sellable: int) -> int:
+    if capacity >= sellable:
+        return sellable
+    odd_lot = sellable % 100
+    with_odd = ((capacity - odd_lot) // 100 * 100 + odd_lot
+                if 0 < odd_lot <= capacity else 0)
+    return max(capacity // 100 * 100, with_odd)
 
 
 def simulate_execution(snapshot: dict, request: PracticeRequest, *, use_sentiment: bool = True,
@@ -138,7 +154,7 @@ def simulate_execution(snapshot: dict, request: PracticeRequest, *, use_sentimen
             # Data gate requires the immediately preceding session to be the record date.
             eligible = quantities[symbol] if action["record_date"] == previous_day else 0
             reference_marks[symbol] = (
-                (float(marks.loc[previous_day, symbol]) - action["cash_per_share"])
+                (float(marks.loc[previous_day, symbol]) - price_cash(action))
                 / (1 + action["shares_per_share"])
             )
             if not eligible:
@@ -157,6 +173,10 @@ def simulate_execution(snapshot: dict, request: PracticeRequest, *, use_sentimen
             identity = {"symbol": symbol, "ex_date": day, "record_date": action["record_date"]}
             action_ledger.append({**identity, "date": day, "type": "entitlement",
                                   "eligible_shares": eligible, "gross_cash": float(gross),
+                                  **({"cash_per_share": action["cash_per_share"],
+                                      "price_cash_per_share": price_cash(action),
+                                      "price_basis_source": action["price_basis"]["source_url"]}
+                                     if "price_basis" in action else {}),
                                   "cash_tax": float(tax), "new_shares": shares})
             if gross:
                 receivables.append((action["pay_date"], identity, gross, tax))
@@ -178,12 +198,19 @@ def simulate_execution(snapshot: dict, request: PracticeRequest, *, use_sentimen
             locked[identity["symbol"]] += shares
         settled.update(quantities)  # Yesterday's buys become sellable on the next session.
         rebalance = day_number - last_rebalance >= policy.rebalance_days or stopped
+        report = None
+        if request.universe_mode == MODE and frozen_signal is None:
+            report = membership(snapshot, previous_day) if previous_day else None
+            if report is None:
+                raise ValueError("missing_prior_month_membership")
         desired = quantities.copy()
         if rebalance and frozen_signal is None:
             last_rebalance = day_number
             cutoff = pd.Timestamp(f"{previous_day}T15:00:00+08:00") if previous_day else None
             candidates = []
             for symbol in symbols:
+                if report is not None and symbol not in report["weights"]:
+                    continue
                 if cutoff is None or previous_day not in by_symbol[symbol]:
                     continue
                 mom = momentums[parameters.momentum_window].loc[previous_day, symbol]
@@ -224,7 +251,8 @@ def simulate_execution(snapshot: dict, request: PracticeRequest, *, use_sentimen
                 symbol: desired[symbol] + locked[symbol] for symbol in symbols
             } if rebalance else {},
                     "signal_date": previous_day, "execution_date": day,
-                    "last_rebalance": last_rebalance}
+                    "last_rebalance": last_rebalance,
+                    **({"membership_date": report["date"]} if report else {})}
         if frozen_signal is not None:
             # A frozen target tracks economic shares, including locked grants.
             desired = ({symbol: max(0, frozen_signal["targets"][symbol] - locked[symbol])
@@ -233,6 +261,10 @@ def simulate_execution(snapshot: dict, request: PracticeRequest, *, use_sentimen
             last_rebalance = frozen_signal.get("last_rebalance", last_rebalance)
 
         traded_value = 0.0
+        # A pre-existing drawdown stop prioritizes liquidation over the ordinary turnover cap.
+        cap_exempt = stopped and policy.daily_turnover_cap is not None
+        turnover_budget = (previous_nav * policy.daily_turnover_cap
+                           if policy.daily_turnover_cap is not None and not cap_exempt else None)
         # Sell first. Each symbol has at most one order per session: T+1 cannot be bypassed.
         changes = [(symbol, desired[symbol] - quantities[symbol]) for symbol in symbols]
         for symbol, delta in sorted(changes, key=lambda row: (row[1] > 0, row[0])):
@@ -279,13 +311,7 @@ def simulate_execution(snapshot: dict, request: PracticeRequest, *, use_sentimen
             if side == "sell":
                 sellable = settled[symbol]
                 quantity = min(abs(delta), sellable, share_cap)
-                odd_lot = sellable % 100
-                # A remainder can leave only as a whole, not as several odd-lot fills.
-                if quantity != sellable:
-                    lots_only = quantity // 100 * 100
-                    with_odd_lot = ((quantity - odd_lot) // 100 * 100 + odd_lot
-                                    if 0 < odd_lot <= quantity else 0)
-                    quantity = max(lots_only, with_odd_lot)
+                quantity = sell_quantity(quantity, sellable)
             else:
                 # Include the minimum ticket fee and keep the configured cash reserve.
                 budget = max(0, cash - tax_due - previous_nav * policy.cash_buffer)
@@ -296,8 +322,15 @@ def simulate_execution(snapshot: dict, request: PracticeRequest, *, use_sentimen
                                       - (quantities[symbol] + locked[symbol]) * price)
                 exposure_lots = int(exposure_budget / price / 100) * 100
                 quantity = min(quantity, affordable, exposure_lots)
+            reason = "cash_lot_or_capacity"
+            if turnover_budget is not None and quantity > 0:
+                remaining = max(0, int((turnover_budget - traded_value + 1e-8) / price))
+                if remaining < quantity:
+                    quantity = (sell_quantity(remaining, settled[symbol]) if side == "sell"
+                                else remaining // 100 * 100)
+                    reason = "daily_turnover_budget"
             if quantity <= 0:
-                order["reason"] = "cash_lot_or_capacity"
+                order["reason"] = reason
                 continue
             value = price * quantity
             commission = max(policy.minimum_commission,
@@ -318,7 +351,7 @@ def simulate_execution(snapshot: dict, request: PracticeRequest, *, use_sentimen
             order.update(filled=quantity, price=price, commission=round(commission, 4),
                          tax=round(tax, 4),
                          status="filled" if quantity == abs(delta) else "partial",
-                         reason="" if quantity == abs(delta) else "cash_lot_or_capacity")
+                         reason="" if quantity == abs(delta) else reason)
 
         # A payment date has no intraday timestamp; release its buying power after the open.
         for due, identity, gross, tax in receivables[:]:
@@ -336,9 +369,10 @@ def simulate_execution(snapshot: dict, request: PracticeRequest, *, use_sentimen
                                   "cash_tax": withheld})
         receivable_value = float(sum((gross - tax for _, _, gross, tax in receivables), Decimal(0)))
         rights_paid = sum(item["cash_paid"] for item in subscriptions.values())
-        market_value = sum((quantities[symbol] + locked[symbol]) * (
+        values = {symbol: (quantities[symbol] + locked[symbol]) * (
             float(marks.loc[day, symbol]) if pd.notna(marks.loc[day, symbol]) else 0
-        ) for symbol in symbols)
+        ) for symbol in symbols}
+        market_value = sum(values.values())
         nav = cash + market_value + receivable_value + rights_paid - tax_due
         peak = max(peak, nav)
         if nav / peak - 1 <= -policy.max_drawdown:
@@ -349,7 +383,15 @@ def simulate_execution(snapshot: dict, request: PracticeRequest, *, use_sentimen
                        "dividend_receivable": receivable_value, "locked_shares": locked,
                        "rights_pending_cost": round(rights_paid, 2), "dividend_tax_due": tax_due,
                        "equity": round(nav, 4), "positions": quantities.copy(),
-                       "risk_stop": stopped})
+                       "risk_stop": stopped, "gross_traded": round(traded_value, 4),
+                       "gross_turnover": traded_value / previous_nav if previous_nav else None,
+                       "turnover_cap": policy.daily_turnover_cap, "turnover_exempt": cap_exempt})
+        if request.universe_mode == MODE:
+            ledger[-1]["sectors"] = sector_weights(snapshot["reference"], day, values, nav)
+            ledger[-1]["membership_date"] = (report["date"] if report else
+                                              (frozen_signal or {}).get("membership_date"))
+        if initial_state is not None:  # The paper book's marks, including locked shares.
+            ledger[-1]["position_values"] = values
         navs.append(nav)
         turnovers.append(traded_value / previous_nav if previous_nav else 0)
         previous_nav = nav
@@ -396,4 +438,4 @@ def simulate_execution(snapshot: dict, request: PracticeRequest, *, use_sentimen
                                      if row["type"] == "dividend_tax_debited"), 2),
     )
     return {**performance, "orders": orders, "ledger": ledger, "corporate_actions": action_ledger,
-            "rejection_reasons": dict(rejects), "engine_version": ENGINE_VERSION}
+            "rejection_reasons": dict(rejects), "engine_version": engine_version(request)}

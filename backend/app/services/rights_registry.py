@@ -43,3 +43,17 @@ def seed_verified_rights(db, symbol: str) -> None:
     for event in VERIFIED_BONUS:
         if event.symbol == symbol and (symbol, str(event.ex_date)) not in bases:
             record_bonus_basis(db, event)
+
+
+def seed_cash_reference(db, symbol: str) -> None:
+    # Implementation notice, pp. 1 and 3. Repurchased shares do not receive the dividend.
+    if symbol != "000333":
+        return
+    ex_date = "2026-11-30"
+    basis = {"record_date": "2026-11-27", "ex_date": ex_date, "pay_date": ex_date,
+             "announced_date": "2026-11-24", "cash_per_share": 0.5,
+             "price_cash_per_share": 0.4847312, "eligible_shares": 6766394731,
+             "total_a_shares": 6979532488, "source_url":
+             "https://static.cninfo.com.cn/finalpage/2026-11-24/1225684380.PDF"}
+    if not read_revisions(db, "cash_reference", [symbol], ex_date, ex_date):
+        record_revisions(db, "cash_reference", symbol, {ex_date: basis})

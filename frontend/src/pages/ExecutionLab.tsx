@@ -8,6 +8,7 @@ import { tr } from '../i18n'
 const cases = [
   { label: '容量不足，部分成交', requested: 600, filled: 400, price: 10.1, close: 10.4, fee: 5 },
   { label: '开盘涨停，整单拒绝', requested: 600, filled: 0, price: null, close: 11, fee: 0 },
+  { label: '换手预算限制成交', requested: 600, filled: 100, price: 10, close: 10.4, fee: 5, cap: 0.12 },
 ]
 const initialCash = 10000
 const fields = ['收盘持仓减目标（股）', '期末现金（元）', '期末净值（元）']
@@ -47,6 +48,7 @@ export default function ExecutionLab() {
           ['期初现金（元）', initialCash], ['冻结目标（股）', sample.requested], ['实际买入（股）', sample.filled],
           ['模拟成交价（元）', sample.price], ['当日收盘价（元）', sample.close], ['费用合计（元）', sample.fee],
         ].map(([label, value]) => <div key={label}><dt>{tr(String(label))}</dt><dd>{formatNumber(value as number | null)}</dd></div>)}</dl>
+        {sample.cap && <p>{tr('本例的双边预算是昨收净值的 12%。没有卖单，1,200 元预算按每股 10 元最多买 120 股；按 100 股整手申报，只能成交 100 股。佣金扣现金，不占成交额预算。')}</p>}
         <small>{tr('本例没有分红、锁定股份或应付税款。拒单没有成交价，不收成交佣金。')}</small>
       </section>
       <form className="panel field-guide lab-check" onSubmit={e => { e.preventDefault(); grade(true) }}>

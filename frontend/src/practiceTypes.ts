@@ -1,3 +1,4 @@
+import type { RiskRow, UniverseMode } from './components/UniverseRisk'
 import type { StrategyParameters } from './types'
 
 export interface ExecutionPolicy {
@@ -9,6 +10,7 @@ export interface ExecutionPolicy {
   max_position_weight: number
   cash_buffer: number
   rebalance_days: number
+  daily_turnover_cap?: number | null
   max_drawdown: number
   dividend_withholding_rate: number
   dividend_tax_mode?: 'fixed' | 'cn_individual_fifo'
@@ -16,6 +18,7 @@ export interface ExecutionPolicy {
 }
 
 export interface PracticeRequest {
+  universe_mode?: UniverseMode
   name: string
   symbols: string[]
   start_date: string
@@ -45,7 +48,7 @@ interface ExecutionResult {
   engine_version?: string
   equity_curve: { date: string; equity: number; benchmark: number; drawdown: number }[]
   orders: ExecutionOrder[]
-  ledger: { date: string; cash: number; market_value: number; equity: number; positions: Record<string, number>; risk_stop: boolean }[]
+  ledger: (RiskRow & { date: string; cash: number; market_value: number; equity: number; positions: Record<string, number>; risk_stop: boolean })[]
   rejection_reasons: Record<string, number>
   corporate_actions?: Array<Record<string, string | number>>
 }
@@ -57,7 +60,7 @@ export interface PracticeRun {
   result?: {
     decision: string
     evidence: {
-      data_quality: { passed: boolean; problems: string[]; sessions: number; coverage: Record<string, number> }
+      data_quality: { passed: boolean; problems: string[]; sessions: number; coverage: Record<string, number>; membership_reports?: { date: string; eligible: string[]; total: number }[] }
       risk_gate?: { passed: boolean; reasons: string[]; ai_return_uplift: number; available_model_events: number; live_trading_approved: boolean }
     }
     execution?: ExecutionResult

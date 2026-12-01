@@ -11,6 +11,19 @@ def money(value: Decimal) -> Decimal:
     return value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
+def price_cash(event: dict) -> float:
+    """The ex-price deduction is not necessarily the cash paid to an eligible shareholder."""
+    if "price_basis" not in event:
+        return event["cash_per_share"]
+    basis = event["price_basis"]
+    if (any(event.get(key) != basis.get(key)
+            for key in ("record_date", "ex_date", "pay_date", "cash_per_share"))
+        or event["shares_per_share"] != 0
+        or not 0 < basis["price_cash_per_share"] <= event["cash_per_share"]):
+        raise ValueError("corporate_action_conflicting_source")
+    return basis["price_cash_per_share"]
+
+
 def _iso(value) -> str | None:
     return date.fromisoformat(str(value)).isoformat() if value else None
 
@@ -98,7 +111,11 @@ def action_problems(bars: list[dict], actions: list[dict], calendar: list[str],
             ratio = event["pricing_ratio"]
             reference_price = (previous["close"] + ratio * event["price"]) / (1 + ratio)
         else:
-            reference_price = (previous["close"] - cash) / (1 + shares)
+            try:
+                reference_price = (previous["close"] - price_cash(event)) / (1 + shares)
+            except ValueError:
+                problems.add("corporate_action_conflicting_source")
+                continue
             if tax_mode == "cn_individual_fifo" and shares and (
                 event.get("bonus_shares_per_share") != 0
                 and event.get("bonus_par_value") is None

@@ -8,7 +8,7 @@ test.beforeEach(async ({ page, context, baseURL }) => {
   } }))
 })
 
-test('reconcile both order scenarios and navigate to a booked account', async ({ page }) => {
+test('reconcile the order scenarios and navigate to a booked account', async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('ai-quant-theme', 'light'))
   const portfolio = { id: 1, name: 'Test book', active: true, config: { symbols: ['000001'] } }
   await page.route('**/api/paper', route => route.fulfill({ json: [portfolio] }))
@@ -32,7 +32,7 @@ test('reconcile both order scenarios and navigate to a booked account', async ({
   for (let i = 0; i < 3; i++) await numbers.nth(i).fill('0')
   await submit.click()
   await expect(page.getByRole('status')).toContainText('15:03')
-  for (const [index, values] of [['0', ['-200', '5955', '10115']], ['1', ['-600', '10000', '10000']]] as const) {
+  for (const [index, values] of [['0', ['-200', '5955', '10115']], ['1', ['-600', '10000', '10000']], ['2', ['-500', '8995', '10035']]] as const) {
     await page.getByLabel('选择成交情景').selectOption(index)
     await event.selectOption('A')
     for (const [i, value] of values.entries()) await numbers.nth(i).fill(value)

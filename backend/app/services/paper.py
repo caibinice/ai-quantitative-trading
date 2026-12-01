@@ -9,10 +9,11 @@ from sqlalchemy.orm import Session
 from app.core.time import SHANGHAI
 from app.models import PaperPortfolio, PaperSession
 from app.schemas import PracticeRequest
-from app.services.execution import ENGINE_VERSION, simulate_execution
+from app.services.execution import engine_version, simulate_execution
 from app.services.execution_data import sync_execution_data
 from app.services.market_revisions import read_revisions
 from app.services.practice import inspect_snapshot, load_snapshot, snapshot_digest
+from app.services.universe import sector_weights
 
 
 def request_for(portfolio: PaperPortfolio, day: date) -> PracticeRequest:
@@ -24,7 +25,8 @@ def last_session(db: Session, identifier: int) -> PaperSession | None:
                      .order_by(PaperSession.trade_date.desc()).limit(1))
 
 
-def advance_paper(db: Session, identifier: int, *, now: datetime | None = None) -> dict:
+def advance_paper(db: Session, identifier: int, *, now: datetime | None = None,
+                  industry_sync: str = "archived") -> dict:
     local = (now or datetime.now(UTC)).astimezone(SHANGHAI)
     today = local.date()
     portfolio = db.scalar(select(PaperPortfolio).where(PaperPortfolio.id == identifier)
@@ -56,7 +58,7 @@ def advance_paper(db: Session, identifier: int, *, now: datetime | None = None) 
     if last and (last.signal["execution_date"] != str(today)
                  or str(last.trade_date) != snapshot["calendar"][-2]):
         raise ValueError("paper_signal_gap: 没有按时冻结该交易日的信号，暂停记账，不倒填")
-    if last and last.signal.get("engine_version") != ENGINE_VERSION:
+    if last and last.signal.get("engine_version") != engine_version(request):
         raise ValueError("paper_engine_changed: 旧信号需旧版引擎，请另建组合")
     settlement_snapshot = snapshot
     if last:
@@ -70,6 +72,14 @@ def advance_paper(db: Session, identifier: int, *, now: datetime | None = None) 
     settled = simulate_execution(settlement_snapshot, request,
                                  initial_state=last.result["state"] if last else {},
                                  frozen_signal=last.signal if last else {"rebalance": False})
+    ledger = settled["ledger"][-1]
+    feeds = (read_revisions(db, "sw_l1", request.symbols, as_of=local)
+             if industry_sync != "unavailable" else {})
+    industries = {symbol: row for (symbol, _), row in feeds.items()}
+    ledger["sectors"] = sector_weights({"industries": industries}, str(today),
+                                       ledger["position_values"], ledger["equity"])
+    ledger["sector_source"] = {"sync": industry_sync, "versions": {
+        symbol: row["observed_at"] for symbol, row in industries.items()}}
     # A virtual next session has only a calendar date. No price, event or outcome enters the signal.
     next_request = request.model_copy(update={"start_date": date.fromisoformat(next_day),
                                               "end_date": date.fromisoformat(next_day)})
@@ -84,7 +94,7 @@ def advance_paper(db: Session, identifier: int, *, now: datetime | None = None) 
         "benchmark_base_close": base_close,
         "benchmark_equity": round(request.parameters.initial_capital * benchmark / base_close, 4),
     })
-    signal.update(engine_version=ENGINE_VERSION, input_hash=snapshot_digest(snapshot),
+    signal.update(engine_version=engine_version(request), input_hash=snapshot_digest(snapshot),
                   prior_days=prior_days, prior_bars={
                       symbol: [bar for bar in bars if bar["date"] in prior_days]
                       for symbol, bars in snapshot["bars"].items()
@@ -104,12 +114,12 @@ def sync_and_advance_paper(db: Session, identifier: int) -> dict:
         return advance_paper(db, identifier, now=now)
     if (previous := last_session(db, identifier)) and previous.trade_date == now.date():
         return advance_paper(db, identifier, now=now)
-    sync_execution_data(db, request_for(portfolio, now.date()),
-                        calendar_end=now.date() + timedelta(days=20))
+    synced = sync_execution_data(db, request_for(portfolio, now.date()),
+                                 calendar_end=now.date() + timedelta(days=20))
     finished = datetime.now(SHANGHAI)
     if finished.date() != now.date():
         raise ValueError("paper_sync_missed_close_window")
-    return advance_paper(db, identifier, now=finished)
+    return advance_paper(db, identifier, now=finished, industry_sync=synced["industry_sync"])
 
 
 def paper_comparison(db: Session, portfolio: PaperPortfolio) -> dict:

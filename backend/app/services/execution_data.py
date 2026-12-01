@@ -19,22 +19,51 @@ from app.schemas import PracticeRequest
 from app.services.corporate_actions import normalize_actions
 from app.services.market_revisions import read_revisions, record_revisions
 from app.services.provider import _date, _number
-from app.services.rights_registry import seed_verified_rights
-from app.services.tushare_provider import TushareProvider
+from app.services.rights_registry import seed_cash_reference, seed_verified_rights
+from app.services.tushare_provider import TushareError, TushareProvider
+from app.services.universe import MODE, prior_month, sync_reference
+
+
+def configured_provider() -> TushareProvider:
+    settings = get_settings()
+    if not settings.tushare_enabled or not settings.tushare_token:
+        raise ValueError("执行数据需要配置 Tushare；不会使用合成或复权价格替代")
+    return TushareProvider(settings.tushare_token, settings.tushare_base_url,
+                           settings.tushare_timeout_seconds, settings.tushare_min_interval_seconds)
+
+
+def sync_seed_reference(db: Session, start: date, provider: TushareProvider | None = None) -> dict:
+    from app.services.universe import seed_from_start
+
+    provider = provider or configured_provider()
+    lower, upper = start - timedelta(days=20), start + timedelta(days=20)
+    rows = provider.client.query("trade_cal", {"exchange": "SSE",
+        "start_date": lower.strftime("%Y%m%d"), "end_date": upper.strftime("%Y%m%d")},
+        ("cal_date", "is_open"))
+    flags = {str(_date(row["cal_date"])): str(row["is_open"]) for row in rows}
+    if (not all(str(lower) <= day <= str(upper) for day in flags)
+        or not set(flags.values()) <= {"0", "1"}):
+        raise ValueError("起始日历不完整")
+    signal = max((day for day, flag in flags.items() if day < str(start) and flag == "1"),
+                 default=None)
+    first = min((day for day, flag in flags.items() if day >= str(start) and flag == "1"),
+                default=None)
+    if signal is None or first is None:
+        raise ValueError("起始日历缺少相邻交易日")
+    left, right = date.fromisoformat(signal), date.fromisoformat(first)
+    if any(str(left + timedelta(days=i)) not in flags for i in range((right - left).days + 1)):
+        raise ValueError("起始日历不完整")
+    record_revisions(db, "calendar", "SSE", {day: {"date": day, "is_open": flag == "1",
+                     "source": provider.source} for day, flag in flags.items()})
+    sync_reference(db, provider, [prior_month(signal)], [])
+    return seed_from_start(db, start, 10, None)
 
 
 def sync_execution_data(
     db: Session, request: PracticeRequest, progress: Callable | None = None,
     provider: TushareProvider | None = None, *, calendar_end: date | None = None,
 ) -> dict:
-    if provider is None:
-        settings = get_settings()
-        if not settings.tushare_enabled or not settings.tushare_token:
-            raise ValueError("执行数据需要配置 Tushare；不会使用合成或复权价格替代")
-        provider = TushareProvider(
-            settings.tushare_token, settings.tushare_base_url,
-            settings.tushare_timeout_seconds, settings.tushare_min_interval_seconds,
-        )
+    provider = provider or configured_provider()
     # Include warmup without using a later adjustment anchor.
     start = warmup_start(request)
     params = {"start_date": start.strftime("%Y%m%d"),
@@ -46,6 +75,23 @@ def sync_execution_data(
     )
     if not calendar:
         raise ValueError("上游交易日历为空；执行数据同步停止")
+    reference = None
+    industry_sync = "not_requested"
+    if request.universe_mode == MODE:
+        opens = sorted(str(_date(row["cal_date"])) for row in calendar
+                       if str(row["is_open"]) == "1")
+        months = {prior_month(opens[i-1]) for i, day in enumerate(opens)
+                  if i and str(request.start_date) <= day <= str(request.end_date)}
+        reference = sync_reference(db, provider, sorted(months), request.symbols)
+        industry_sync = "checked"
+    elif calendar_end is not None:
+        # Paper classification is reporting-only. A vendor outage must not lose a frozen signal.
+        try:
+            sync_reference(db, provider, [], request.symbols)
+            industry_sync = "checked"
+        except (TushareError, ValueError, KeyError, TypeError):
+            db.rollback()
+            industry_sync = "unavailable"
     for row in calendar:
         day = _date(row["cal_date"])
         item = db.get(TradingCalendar, day) or TradingCalendar(trade_date=day)
@@ -87,6 +133,7 @@ def sync_execution_data(
         db.merge(CompanyActionFeed(symbol=symbol, events=actions))
         record_revisions(db, "dividend", symbol, {"feed": {"events": actions}})
         seed_verified_rights(db, symbol)
+        seed_cash_reference(db, symbol)
         action_count += sum(str(request.start_date) <= event["ex_date"] <= str(request.end_date)
                             for event in actions)
         existing = {item.trade_date: item for item in db.scalars(select(ExecutionBar).where(
@@ -140,7 +187,7 @@ def sync_execution_data(
     db.commit()
     return {"bars": count, "company_actions": action_count + rights_count,
             "rights_actions": rights_count, "symbols": request.symbols,
-            "source": provider.source}
+            "source": provider.source, "reference": reference, "industry_sync": industry_sync}
 
 
 def warmup_start(request: PracticeRequest) -> date:

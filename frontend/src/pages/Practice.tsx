@@ -1,3 +1,4 @@
+import { RiskLedger, TurnoverInput, UniverseInput, type UniverseMode } from '../components/UniverseRisk'
 import { explain } from '../practiceReasons'
 import { Download, Play, RefreshCcw, ShieldCheck } from 'lucide-react'
 import ReactECharts from '../components/Chart'
@@ -49,6 +50,8 @@ export function Practice() {
   const [testSessions, setTestSessions] = useState(20)
   const [momentumGrid, setMomentumGrid] = useState('10, 20, 40')
   const [sentimentModel, setSentimentModel] = useState('')
+  const [seeded, setSeeded] = useState(false)
+  const [universe, setUniverse] = useState<UniverseMode>('manual')
   const [dataAsOf, setDataAsOf] = useState('')
   const [runs, setRuns] = useState<PracticeRun[]>([])
   const [coverage, setCoverage] = useState<ExecutionCoverage[]>([])
@@ -71,7 +74,7 @@ export function Practice() {
       setStrategy(config); setSymbols(config.watchlist.filter((symbol) => supportedSymbol.test(symbol)).join(', '))
       setExcludedSymbols(config.watchlist.filter((symbol) => !supportedSymbol.test(symbol)))
       setRuns(history); setCoverage(data)
-      const activeTask = tasks.find((item) => ['execution_sync', 'practice_research'].includes(item.task_type)
+      const activeTask = tasks.find((item) => ['execution_sync', 'practice_research', 'universe_seed_sync'].includes(item.task_type)
         && ['queued', 'running'].includes(item.status))
       if (activeTask) setTask(activeTask)
       if (history[0]) {
@@ -119,7 +122,7 @@ export function Practice() {
         throw new Error(tr('请填写受支持的六位股票代码'))
       }
       const payload = {
-        name: tr('实战研究实验'), symbols: selectedSymbols,
+        name: tr('实战研究实验'), universe_mode: universe, seed_rule: seeded && universe !== 'manual' ? 'prior_month_top10' : null, symbols: selectedSymbols,
         start_date: start, end_date: end, execution: policy, ai_review: aiReview,
         sentiment_model: sentimentModel.trim() || null,
         data_as_of: dataAsOf.trim() || null,
@@ -131,6 +134,15 @@ export function Practice() {
         method: 'POST', body: JSON.stringify(payload),
       })
       setTask(fresh); setCursor(nodes.length); setOrderPage(0)
+    } catch (err) { setError((err as Error).message) }
+    finally { setSubmitting(false) }
+  }
+
+  const prepareSeed = async () => {
+    setSubmitting(true); setError('')
+    try {
+      setTask(await api<ResearchTask>('/practice/seed-sync', { method: 'POST',
+        body: JSON.stringify({ start_date: start }) }))
     } catch (err) { setError((err as Error).message) }
     finally { setSubmitting(false) }
   }
@@ -173,7 +185,9 @@ export function Practice() {
     <section className="practice-top-grid">
       <article className="panel practice-config">
         <div className="panel-head"><div><span className="section-kicker">PRE-REGISTERED ASSUMPTIONS</span><h2>{tr('实验与执行假设')}</h2></div></div>
-        <label className="field"><span>{tr('股票池（沪深主板 / 创业板）')}</span><input value={symbols} onChange={(event) => setSymbols(event.target.value)} /></label>
+        <label className="field"><span>{tr('股票池（沪深主板 / 创业板）')}</span><input value={symbols} onChange={(event) => { setSymbols(event.target.value); setSeeded(false) }} /></label>
+        <UniverseInput prepare={prepareSeed} mode={universe} setMode={v => { setUniverse(v); setSeeded(false) }} seeded={seeded} applySeed={codes => { setSymbols(codes.join(', ')); setSeeded(true) }} symbols={symbols} start={start} cutoff={dataAsOf} busy={busy} />
+        <TurnoverInput value={policy.daily_turnover_cap} change={v => setPolicy({ ...policy, daily_turnover_cap: v })} />
         {!!excludedSymbols.length && <p className="practice-note">{tr('未带入执行规则尚未覆盖的品种：')}{excludedSymbols.join(', ')}</p>}
         <div className="field-row">
           <label className="field"><span>{tr('开始日期')}</span><input type="date" value={start} onChange={(event) => setStart(event.target.value)} /></label>
@@ -254,6 +268,8 @@ export function Practice() {
             ['佣金与卖出税', formatNumber(Number(execution.metrics.total_commission) + Number(execution.metrics.total_sell_tax))],
             ['期末现金', formatNumber(lastLedger?.cash)],
           ]).map(([label, value]) => <div key={label}><span>{tr(label)}</span><strong>{value}</strong></div>)}</div>
+          {quality?.membership_reports?.map(r => <p className="practice-note" key={r.date}>{tr('成分报告日')} {r.date} · {r.eligible.length}/{r.total} · {r.eligible.join(' · ') || '—'}</p>)}
+          <RiskLedger rows={execution.ledger} />
           <ReactECharts key={theme} option={chartOption} style={{ height: 320 }} />
           <div className="practice-comparisons">
             <article><span>{tr('无 AI 对照净收益')}</span><strong>{formatPercent(result?.comparisons?.without_ai.total_return)}</strong></article>
@@ -280,6 +296,7 @@ export function Practice() {
           <span className="source-chip">{walk.execution ? formatPercent(Number(walk.execution.metrics.total_return)) : tr(walk.status === 'training_budget_exceeded' ? '超出训练次数上限' : '样本不足')}</span></div>
         {walk.execution ? <>
           <p className="practice-note">{tr('只拼接完整测试窗；相邻窗口继承现金、持仓和风控状态，换参按真实仿真费用记账。')}</p>
+          <RiskLedger rows={walk.execution.ledger} />
           <ReactECharts key={theme} option={{ ...chartOption,
             xAxis: { ...chartOption.xAxis, data: walk.execution.equity_curve.map((row) => row.date) },
             series: chartOption.series.map((entry, index) => ({ ...entry,
