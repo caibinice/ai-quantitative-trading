@@ -576,7 +576,8 @@ def test_signal_audit_distinguishes_model_input_scoring_and_removed_rules():
     snapshot["events"] = [
         {"id": 1, "symbol": "000002", "source": "notice", "model": "model-a",
          "published_at": signal_day + "T09:00:00+08:00",
-         "available_at": signal_day + "T14:59:00+08:00", "score": 0.8, "confidence": 1},
+         "available_at": signal_day + "T14:59:00+08:00", "score": 0.8000000000000002,
+         "confidence": 1},
         {"id": 2, "symbol": "000001", "source": "notice", "model": "model-a",
          "published_at": signal_day + "T09:00:00+08:00",
          "available_at": signal_day + "T15:01:00+08:00", "score": 1, "confidence": 1},
@@ -594,6 +595,7 @@ def test_signal_audit_distinguishes_model_input_scoring_and_removed_rules():
     assert r["000001"]["reason"] == "below_sentiment_floor"
     assert r["000001"]["sentiment"] == r["000001"]["model_events"] == 0
     assert r["000002"]["reason"] == "selected" and r["000002"]["model_events"] == 1
+    assert r["000002"]["sentiment"] == 0.8
     assert r["000003"]["reason"] == "below_momentum_floor"
     assert r["000004"]["reason"] == "missing_signal_bar"
     snapshot["events"] = []

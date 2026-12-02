@@ -241,7 +241,7 @@ def simulate_execution(snapshot: dict, request: PracticeRequest, *, use_sentimen
                 if not math.isfinite(mom):
                     row["reason"] = "missing_momentum_history"
                     continue
-                row["momentum"] = float(mom)
+                row["momentum"] = round(float(mom), 12)
                 if mom <= parameters.minimum_momentum:
                     row["reason"] = "below_momentum_floor"
                     continue
@@ -258,8 +258,14 @@ def simulate_execution(snapshot: dict, request: PracticeRequest, *, use_sentimen
                 confidence = sum(confidence for _, confidence in observations)
                 sentiment = (sum(score * confidence for score, confidence in observations)
                              / confidence if confidence else 0.0)
-                row.update(sentiment=sentiment,
-                           model_events=sum(conf > 0 for _, conf in observations))
+                if explain_day and not stopped:
+                    # Python versions use different float summation for sum(). Store
+                    # a stable audit value without changing trading's existing score.
+                    audit_confidence = math.fsum(conf for _, conf in observations)
+                    audit_score = (math.fsum(score * conf for score, conf in observations)
+                                   / audit_confidence if audit_confidence else 0.0)
+                    row.update(sentiment=round(audit_score, 12),
+                               model_events=sum(conf > 0 for _, conf in observations))
                 if use_sentiment and sentiment < parameters.sentiment_threshold:
                     row["reason"] = "below_sentiment_floor"
                     continue
