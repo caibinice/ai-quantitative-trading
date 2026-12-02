@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 from app.schemas import PracticeRequest
-from app.services.execution import engine_version, simulate_execution
+from app.services.execution import engine_version, signal_impact, simulate_execution
 from app.services.execution_walkforward import run_execution_walk_forward
 from app.services.practice import engine_fingerprint, inspect_snapshot, snapshot_digest
 
@@ -23,7 +23,9 @@ def replay_bundle(bundle: dict) -> dict:
     quality = inspect_snapshot(snapshot, request)
     if not quality["passed"]:
         return {"status": "blocked", "data_quality": quality}
-    return {"status": "completed", "execution": simulate_execution(snapshot, request),
+    execution = simulate_execution(snapshot, request, explain_signals=True)
+    return {"status": "completed", "execution": execution,
+            "signal_impact": signal_impact(execution["signal_audit"]),
             "without_ai": simulate_execution(snapshot, request, use_sentiment=False)["metrics"],
             "double_cost": simulate_execution(snapshot, request, cost_multiplier=2)["metrics"],
             "walk_forward": run_execution_walk_forward(snapshot, request)

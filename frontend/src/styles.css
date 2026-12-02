@@ -920,7 +920,7 @@ html[data-theme='light'] .ranking-warning.ok { color: #526d80; background: #eaf7
   .language-switcher select { width: 60px; }
 }
 
-.practice-workspace { display: grid; gap: 22px; min-width: 0; }
+.practice-workspace { display: grid; grid-template-columns: minmax(0, 1fr); gap: 22px; min-width: 0; }
 .practice-workspace .page-header { margin-bottom: 0; }
 .practice-workspace .panel { min-width: 0; }
 .practice-principles { display: flex; gap: 12px; align-items: center; padding: 16px 20px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); }
@@ -1025,6 +1025,14 @@ html[data-theme='light'] .ranking-warning.ok { color: #526d80; background: #eaf7
 .practice-workspace .risk-ledger { padding: 12px 0; border-block: 1px solid var(--line); }
 .practice-workspace .risk-ledger summary { color: var(--text); font-size: 15px; font-weight: 700; }
 .risk-ledger .field { max-width: 260px; margin-bottom: 10px; }
+.practice-workspace .signal-audit { padding-block: 12px; border-bottom: 1px solid var(--line); min-width: 0; }
+.practice-workspace .signal-audit > summary { color: var(--text); font-size: 15px; font-weight: 700; }
+.signal-audit .field { max-width: 260px; margin-block: 12px; }
+.signal-decision .table-scroll table { min-width: 560px; }
+.signal-picks { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr)); gap: 10px; }
+.signal-picks > div { min-width: 0; background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
+.signal-picks dt { color: var(--muted); font-size: 13px; }
+.signal-picks dd { margin: 6px 0 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .practice-config .field, .universe-panel { min-width: 0; }
 .practice-config .field select { min-width: 0; width: 100%; max-width: 100%; }
 @media (max-width: 620px) {

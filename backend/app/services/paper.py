@@ -85,7 +85,8 @@ def advance_paper(db: Session, identifier: int, *, now: datetime | None = None,
                                               "end_date": date.fromisoformat(next_day)})
     signal = simulate_execution({**snapshot, "calendar": [*snapshot["calendar"], next_day],
                                  "corporate_actions": {}}, next_request,
-                                initial_state=settled["state"], signal_only=True)
+                                initial_state=settled["state"], signal_only=True,
+                                explain_signals=True)
     prior_days = snapshot["calendar"][-20:]
     benchmark = next(row["close"] for row in snapshot["benchmark"] if row["date"] == str(today))
     base_close = last.result["benchmark_base_close"] if last else benchmark

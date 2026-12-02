@@ -27,7 +27,7 @@ from app.models import (
 )
 from app.schemas import ExecutionPolicy, PracticeRequest, StrategyParameters
 from app.services.corporate_actions import normalize_actions
-from app.services.execution import simulate_execution
+from app.services.execution import signal_impact, simulate_execution
 from app.services.execution_data import sync_execution_data
 from app.services.execution_walkforward import run_execution_walk_forward
 from app.services.practice import (
@@ -222,8 +222,11 @@ def test_workflow_persists_real_observations_idempotently_and_deterministic_repl
         assert not run.result["evidence"]["risk_gate"]["live_trading_approved"]
         reasons = run.result["evidence"]["risk_gate"]["reasons"]
         assert "ai_incremental_value_not_demonstrated" in reasons
-        replay = simulate_execution(deepcopy(run.snapshot), PracticeRequest(**run.request))
+        replay = simulate_execution(deepcopy(run.snapshot), PracticeRequest(**run.request),
+                                    explain_signals=True)
         assert replay == run.result["execution"]
+        bundle = {"snapshot": run.snapshot, "snapshot_hash": run.snapshot_hash}
+        assert replay_bundle(bundle)["signal_impact"] == run.result["evidence"]["signal_impact"]
         assert run.snapshot_hash == snapshot_digest(run.snapshot)
         assert run_practice(db, request, 1).id == run.id
         assert len(db.scalars(select(PracticeRun)).all()) == 1
@@ -558,3 +561,67 @@ def test_snapshot_reads_old_raw_revision_and_archived_article_without_exposing_c
         assert result["events"][0]["model"] == "model-a"
         assert "content" not in result["events"][0]
         assert db.scalar(select(SentimentVintage)).data["content"] == "Original archived body"
+
+def test_signal_audit_distinguishes_model_input_scoring_and_removed_rules():
+    snapshot, request = fixture_data()
+    signal_day = snapshot["calendar"][9]
+    request.symbols = ["000001", "000002", "000003", "000004"]
+    for symbol in request.symbols[1:]:
+        snapshot["bars"][symbol] = deepcopy(snapshot["bars"]["000001"])
+    snapshot["bars"]["000001"][9]["close"] = 10.5
+    snapshot["bars"]["000003"][9]["close"] = 9.8
+    del snapshot["bars"]["000004"][9]
+    request.parameters.minimum_momentum = -0.01
+    request.parameters.sentiment_threshold = 0.5
+    snapshot["events"] = [
+        {"id": 1, "symbol": "000002", "source": "notice", "model": "model-a",
+         "published_at": signal_day + "T09:00:00+08:00",
+         "available_at": signal_day + "T14:59:00+08:00", "score": 0.8, "confidence": 1},
+        {"id": 2, "symbol": "000001", "source": "notice", "model": "model-a",
+         "published_at": signal_day + "T09:00:00+08:00",
+         "available_at": signal_day + "T15:01:00+08:00", "score": 1, "confidence": 1},
+    ]
+    plain = simulate_execution(snapshot, request)
+    traced = simulate_execution(snapshot, request, explain_signals=True)
+    days = traced.pop("signal_audit")
+    assert traced == plain
+    first = days[0]
+    assert first["with_ai"] == ["000002"]
+    assert first["neutral"] == []
+    assert first["without_ai"] == ["000001"]
+    assert signal_impact([first])["days_scores_changed_selection"] == 1
+    r = {row["symbol"]: row for row in first["candidates"]}
+    assert r["000001"]["reason"] == "below_sentiment_floor"
+    assert r["000001"]["sentiment"] == r["000001"]["model_events"] == 0
+    assert r["000002"]["reason"] == "selected" and r["000002"]["model_events"] == 1
+    assert r["000003"]["reason"] == "below_momentum_floor"
+    assert r["000004"]["reason"] == "missing_signal_bar"
+    snapshot["events"] = []
+    empty = simulate_execution(snapshot, request, explain_signals=True)["signal_audit"][0]
+    stats = signal_impact([empty])
+    assert empty["with_ai"] == empty["neutral"] == []
+    assert stats["days_with_selection_change"] == stats["days_empty_with_ai"] == 1
+    assert stats["days_scores_changed_selection"] == stats["days_with_model_input"] == 0
+
+
+@pytest.mark.parametrize("archived", [True, False])
+def test_snapshot_global_observation_cutoff_excludes_later_event_even_if_historical(archived):
+    _, request = fixture_data()
+    with memory_session() as db:
+        db.add(Stock(symbol="000001"))
+        news = NewsItem(symbol="000001", title="announcement", content="source body",
+                        published_at=datetime(2025, 1, 14, 10), content_hash="t0",
+                        fetched_at=datetime(2025, 1, 14, 3),
+                        sentiment=SentimentAnalysis(score=1, confidence=1, label="利好",
+                                                    model="model-a",
+                                                    analyzed_at=datetime(2025, 1, 14, 5)))
+        db.add(news)
+        db.flush()
+        if archived:
+            append_vintage(db, capture_news(news), news.sentiment, provenance="captured_input")
+        db.commit()
+        request.data_as_of = pd.Timestamp("2025-01-14T04:59:59Z").to_pydatetime()
+        assert load_snapshot(db, request)["events"] == []
+        request.data_as_of = pd.Timestamp("2025-01-14T05:00:00Z").to_pydatetime()
+        events = load_snapshot(db, request)["events"]
+        assert len(events) == 1 and events[0]["score"] == 1

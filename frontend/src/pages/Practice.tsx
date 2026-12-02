@@ -1,4 +1,5 @@
 import { RiskLedger, TurnoverInput, UniverseInput, type UniverseMode } from '../components/UniverseRisk'
+import { SignalAudit } from '../components/SignalAudit'
 import { explain } from '../practiceReasons'
 import { Download, Play, RefreshCcw, ShieldCheck } from 'lucide-react'
 import ReactECharts from '../components/Chart'
@@ -222,7 +223,7 @@ export function Practice() {
         </div>}
         <details><summary>{tr('固定数据与模型版本（可选）')}</summary>
           <label className="field"><span>{tr('舆情模型名称')}</span><input value={sentimentModel} maxLength={120} placeholder="deepseek-v4-flash" onChange={(event) => setSentimentModel(event.target.value)} /></label>
-          <label className="field"><span>{tr('执行行情、指数、日历与公司行为版本截止（带时区）')}</span><input value={dataAsOf} placeholder="2026-12-01T18:00:00+08:00" onChange={(event) => setDataAsOf(event.target.value)} /></label>
+          <label className="field"><span>{tr('执行行情、指数、日历、公司行为与评分的版本截止（带时区）')}</span><input value={dataAsOf} placeholder="2026-12-01T18:00:00+08:00" onChange={(event) => setDataAsOf(event.target.value)} /></label>
         </details>
         <label className="practice-checkbox"><input type="checkbox" checked={aiReview} onChange={(event) => setAiReview(event.target.checked)} />{tr('调用真实模型复核证据（消耗 API 配额）')}</label>
         <p className="practice-note">{tr('因子窗口与阈值沿用策略实验室；执行成本只使用本页假设。该区间是历史研究，不自动标为样本外。')}</p>
@@ -272,6 +273,7 @@ export function Practice() {
           ]).map(([label, value]) => <div key={label}><span>{tr(label)}</span><strong>{value}</strong></div>)}</div>
           {quality?.membership_reports?.map(r => <p className="practice-note" key={r.date}>{tr('成分报告日')} {r.date} · {r.eligible.length}/{r.total} · {r.eligible.join(' · ') || '—'}</p>)}
           <RiskLedger rows={execution.ledger} />
+          <SignalAudit key={selected.id} days={execution.signal_audit} impact={result?.evidence.signal_impact} />
           <ReactECharts key={theme} option={chartOption} style={{ height: 320 }} />
           <div className="practice-comparisons">
             <article><span>{tr('无 AI 对照净收益')}</span><strong>{formatPercent(result?.comparisons?.without_ai.total_return)}</strong></article>

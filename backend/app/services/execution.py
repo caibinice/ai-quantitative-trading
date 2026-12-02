@@ -32,11 +32,21 @@ def sell_quantity(capacity: int, sellable: int) -> int:
     return max(capacity // 100 * 100, with_odd)
 
 
+def rank_candidates(candidates: list[tuple], parameters: StrategyParameters,
+                    use_sentiment: bool) -> list[tuple]:
+    ranks = pd.Series({symbol: mom for symbol, mom, _ in candidates}).rank(pct=True)
+    mw = parameters.momentum_weight if use_sentiment else 1
+    sw = parameters.sentiment_weight if use_sentiment else 0
+    return sorted(candidates, key=lambda row: (
+        -(float(ranks[row[0]]) * mw + (row[2] + 1) / 2 * sw), row[0]
+    ))[:parameters.top_n]
+
+
 def simulate_execution(snapshot: dict, request: PracticeRequest, *, use_sentiment: bool = True,
                        cost_multiplier: float = 1.0,
                        parameter_schedule: dict[str, StrategyParameters] | None = None,
                        initial_state: dict | None = None, frozen_signal: dict | None = None,
-                       signal_only: bool = False) -> dict:
+                       signal_only: bool = False, explain_signals: bool = False) -> dict:
     policy, parameters = request.execution, request.parameters
     symbols = sorted(request.symbols)  # Stable tie-breaking, independent of DB row order.
     calendar = snapshot["calendar"]
@@ -61,6 +71,7 @@ def simulate_execution(snapshot: dict, request: PracticeRequest, *, use_sentimen
     tax_lots = {symbol: [] for symbol in symbols}
     tax_due = 0.0
     orders, ledger, navs, turnovers = [], [], [], []
+    signal_audits = []
     action_ledger, receivables, share_entitlements = [], [], []
     actions: dict[str, dict] = {}
     subscriptions: dict[str, dict] = {}
@@ -204,19 +215,38 @@ def simulate_execution(snapshot: dict, request: PracticeRequest, *, use_sentimen
             if report is None:
                 raise ValueError("missing_prior_month_membership")
         desired = quantities.copy()
+        explain_day = explain_signals and use_sentiment and (rebalance or signal_only)
+        audit = {"signal_date": previous_day, "execution_date": day,
+                 "mode": "risk_stop" if stopped else "rebalance" if rebalance else "hold",
+                 "membership_date": report["date"] if report else None,
+                 "with_ai": [], "neutral": [], "without_ai": [], "candidates": []}
         if rebalance and frozen_signal is None:
             last_rebalance = day_number
             cutoff = pd.Timestamp(f"{previous_day}T15:00:00+08:00") if previous_day else None
             candidates = []
+            momentum_only = []
+            start = (cutoff - pd.Timedelta(days=parameters.sentiment_lookback_days)
+                     if cutoff is not None else None)
             for symbol in symbols:
+                row = {"symbol": symbol, "momentum": None, "sentiment": None, "model_events": 0}
+                if explain_day and not stopped:
+                    audit["candidates"].append(row)
                 if report is not None and symbol not in report["weights"]:
+                    row["reason"] = "outside_index"
                     continue
                 if cutoff is None or previous_day not in by_symbol[symbol]:
+                    row["reason"] = "missing_signal_bar"
                     continue
                 mom = momentums[parameters.momentum_window].loc[previous_day, symbol]
-                if not math.isfinite(mom) or mom <= parameters.minimum_momentum:
+                if not math.isfinite(mom):
+                    row["reason"] = "missing_momentum_history"
                     continue
-                start = cutoff - pd.Timedelta(days=parameters.sentiment_lookback_days)
+                row["momentum"] = float(mom)
+                if mom <= parameters.minimum_momentum:
+                    row["reason"] = "below_momentum_floor"
+                    continue
+                if explain_day and not stopped:
+                    momentum_only.append((symbol, mom, 0.0))
                 observations = []
                 if use_sentiment:
                     for vintages in events[symbol].values():
@@ -228,15 +258,14 @@ def simulate_execution(snapshot: dict, request: PracticeRequest, *, use_sentimen
                 confidence = sum(confidence for _, confidence in observations)
                 sentiment = (sum(score * confidence for score, confidence in observations)
                              / confidence if confidence else 0.0)
+                row.update(sentiment=sentiment,
+                           model_events=sum(conf > 0 for _, conf in observations))
                 if use_sentiment and sentiment < parameters.sentiment_threshold:
+                    row["reason"] = "below_sentiment_floor"
                     continue
+                row["reason"] = "outside_top_n"
                 candidates.append((symbol, mom, sentiment))
-            ranks = pd.Series({symbol: mom for symbol, mom, _ in candidates}).rank(pct=True)
-            mw = parameters.momentum_weight if use_sentiment else 1
-            sw = parameters.sentiment_weight if use_sentiment else 0
-            ranked = sorted(candidates, key=lambda row: (
-                -(float(ranks[row[0]]) * mw + (row[2] + 1) / 2 * sw), row[0]
-            ))[:parameters.top_n]
+            ranked = rank_candidates(candidates, parameters, use_sentiment)
             weight = min(policy.max_position_weight,
                          (1 - policy.cash_buffer) / len(ranked)) if ranked else 0
             desired = dict.fromkeys(symbols, 0)
@@ -246,13 +275,28 @@ def simulate_execution(snapshot: dict, request: PracticeRequest, *, use_sentimen
                     price = reference_marks.get(symbol, marks.loc[previous_day, symbol])
                     desired[symbol] = max(0, int(previous_nav * weight / price / 100) * 100
                                           - locked[symbol])
+                if explain_day:
+                    audit["with_ai"] = [symbol for symbol, _, _ in ranked]
+                    audit["neutral"] = [symbol for symbol, _, _ in rank_candidates(
+                        momentum_only if parameters.sentiment_threshold <= 0 else [],
+                        parameters, True,
+                    )]
+                    audit["without_ai"] = [symbol for symbol, _, _ in
+                                           rank_candidates(momentum_only, parameters, False)]
+                    for row in audit["candidates"]:
+                        if row["symbol"] in audit["with_ai"]:
+                            row.update(reason="selected", target_shares=desired[row["symbol"]]
+                                       + locked[row["symbol"]])
+                    if not signal_only:
+                        signal_audits.append(audit)
         if signal_only:
             return {"rebalance": rebalance, "targets": {
                 symbol: desired[symbol] + locked[symbol] for symbol in symbols
             } if rebalance else {},
                     "signal_date": previous_day, "execution_date": day,
                     "last_rebalance": last_rebalance,
-                    **({"membership_date": report["date"]} if report else {})}
+                    **({"membership_date": report["date"]} if report else {}),
+                    **({"decision_audit": audit} if explain_day else {})}
         if frozen_signal is not None:
             # A frozen target tracks economic shares, including locked grants.
             desired = ({symbol: max(0, frozen_signal["targets"][symbol] - locked[symbol])
@@ -438,4 +482,22 @@ def simulate_execution(snapshot: dict, request: PracticeRequest, *, use_sentimen
                                      if row["type"] == "dividend_tax_debited"), 2),
     )
     return {**performance, "orders": orders, "ledger": ledger, "corporate_actions": action_ledger,
-            "rejection_reasons": dict(rejects), "engine_version": engine_version(request)}
+            "rejection_reasons": dict(rejects), "engine_version": engine_version(request),
+            **({"signal_audit": signal_audits} if explain_signals else {})}
+
+
+def signal_impact(audits: list[dict]) -> dict:
+    """Compare selections on identical dates, independently of any fills or valuation."""
+    return {
+        "rebalance_days": len(audits),
+        "days_with_model_input": sum(any(row["model_events"] > 0 for row in a["candidates"])
+                                     for a in audits),
+        "days_with_selection_change": sum(set(a["with_ai"]) != set(a["without_ai"])
+                                          for a in audits),
+        "days_scores_changed_selection": sum(set(a["with_ai"]) != set(a["neutral"])
+                                             for a in audits),
+        "days_with_order_only_change": sum(a["with_ai"] != a["without_ai"]
+                                           and set(a["with_ai"]) == set(a["without_ai"])
+                                           for a in audits),
+        "days_empty_with_ai": sum(not a["with_ai"] for a in audits),
+    }

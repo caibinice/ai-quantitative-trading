@@ -167,6 +167,9 @@ def test_paper_uses_frozen_targets_and_skips_duplicates():
         first = db.scalar(select(PaperSession))
         assert first.result["orders"] == []
         assert first.signal["execution_date"] == days[1]
+        audit = first.signal["decision_audit"]
+        assert audit["signal_date"] == days[0] and audit["execution_date"] == days[1]
+        assert audit["candidates"][0]["target_shares"] == first.signal["targets"]["000001"]
         frozen = deepcopy(first.signal)
         previous = db.scalar(select(ExecutionBar).where(
             ExecutionBar.trade_date == date.fromisoformat(days[0])))

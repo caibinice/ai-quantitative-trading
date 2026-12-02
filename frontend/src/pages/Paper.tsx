@@ -1,4 +1,5 @@
 import { RiskLedger, TurnoverInput, type RiskRow } from '../components/UniverseRisk'
+import { SignalDecisionTable, type SignalDecision } from '../components/SignalAudit'
 import { useEffect, useState } from 'react'
 import ReactECharts from '../components/Chart'
 import { api, formatNumber } from '../api'
@@ -15,7 +16,8 @@ interface Portfolio {
 }
 interface SessionRow {
   date: string; frozen_at: string; benchmark_equity: number
-  signal: { rebalance: boolean; execution_date: string; targets: Record<string, number>; input_hash: string }
+  signal: { rebalance: boolean; execution_date: string; targets: Record<string, number>; input_hash: string
+    decision_audit?: SignalDecision }
   ledger: Partial<RiskRow> & { cash: number; equity: number; positions: Record<string, number> }
   orders: Array<{ filled: number }>
   corporate_actions: Array<Record<string, unknown>>
@@ -139,6 +141,10 @@ export function Paper() {
           ['期末净值', formatNumber(latest.ledger.equity)], ['期末现金', formatNumber(latest.ledger.cash)],
           ['下次模拟执行日', latest.signal.execution_date], ['最近冻结时间', formatBeijingDateTime(latest.frozen_at)],
         ]).map(([label, value]) => <div key={label}><span>{tr(label)}</span><strong>{value}</strong></div>)}</div>
+        <details className="signal-audit"><summary>{tr('下一交易日的冻结依据')}</summary>
+          {latest.signal.decision_audit ? <SignalDecisionTable day={latest.signal.decision_audit} /> :
+            <p>{tr('这次冻结没有保存决策明细；不会用后来数据补填。')}</p>}
+        </details>
         <ReactECharts option={{
           textStyle: { color: chart.text }, tooltip: { trigger: 'axis' }, legend: { bottom: 0, textStyle: { color: chart.text } }, grid: { left: 76, bottom: 52, right: 18 },
           xAxis: { type: 'category', data: sessions.map((row) => row.date) },
@@ -152,6 +158,7 @@ export function Paper() {
           <tbody>{sessions.slice().reverse().map((row) => <tr key={row.date}><td>{row.date}</td>
             <td>{formatNumber(row.ledger.equity)}</td><td>{row.orders.filter((order) => order.filled > 0).length}</td>
             <td>{row.signal.execution_date}</td><td><details><summary>{tr(row.signal.rebalance ? '调仓目标' : '保持持仓')}</summary>
+              {row.signal.decision_audit && row !== latest && <SignalDecisionTable day={row.signal.decision_audit} />}
               <pre>{JSON.stringify({ targets: row.signal.targets, hash: row.signal.input_hash, orders: row.orders, corporate_actions: row.corporate_actions }, null, 2)}</pre></details></td></tr>)}</tbody></table></div>
       </>}
       {comparison && <div><h3>{tr('修订后历史仿真对照')}</h3>

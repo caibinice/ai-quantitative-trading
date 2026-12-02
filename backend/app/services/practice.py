@@ -31,14 +31,14 @@ from app.models import (
 )
 from app.schemas import PracticeRequest
 from app.services.corporate_actions import action_problems
-from app.services.execution import engine_version, simulate_execution
+from app.services.execution import engine_version, signal_impact, simulate_execution
 from app.services.execution_data import warmup_start
 from app.services.execution_walkforward import run_execution_walk_forward
 from app.services.market_revisions import read_revisions
 from app.services.sentiment import _can_retry_with_backup, _extract_json
 from app.services.universe import MODE, frozen_reference, membership, seed_from_start
 
-WORKFLOW_VERSION = "evidence-research-v2"
+WORKFLOW_VERSION = "evidence-research-v3-signal-audit"
 
 
 def engine_fingerprint() -> str:
@@ -122,6 +122,8 @@ def load_snapshot(db: Session, request: PracticeRequest) -> dict:
     ).order_by(SentimentVintage.available_at, SentimentVintage.id)):
         data = vintage.data
         archived_keys.add((vintage.news_id, data["content_hash"]))
+        if as_of is not None and vintage.available_at > as_of:
+            continue
         # Store raw material server-side only; the downloadable experiment needs just evidence.
         events.append({k: data[k] for k in (
             "id", "symbol", "published_at", "score", "confidence", "model", "source",
@@ -138,6 +140,8 @@ def load_snapshot(db: Session, request: PracticeRequest) -> dict:
         published = beijing_iso(news.published_at, naive_is_beijing=True)
         available = max(pd.Timestamp(published), pd.Timestamp(utc_iso(news.fetched_at)),
                         pd.Timestamp(utc_iso(analysis.analyzed_at)))
+        if cutoff is not None and available > cutoff:
+            continue
         events.append({"id": news.id, "symbol": news.symbol, "published_at": published,
                        "available_at": available.isoformat(), "score": analysis.score,
                        "confidence": analysis.confidence, "model": analysis.model,
@@ -269,7 +273,8 @@ class ReviewClaim(BaseModel):
     model_config = ConfigDict(extra="forbid")
     text: str = Field(min_length=1, max_length=500)
     evidence_ids: list[Literal[
-        "data_quality", "execution", "ablation", "stress", "risk_gate", "walk_forward"
+        "data_quality", "execution", "ablation", "stress", "risk_gate", "walk_forward",
+        "signal_impact",
     ]] = (
         Field(min_length=1, max_length=5)
     )
@@ -296,6 +301,8 @@ def review_evidence(evidence: dict) -> dict:
                 "原始指标由系统展示，解读避免复述未经计算的新数值。"
                 "traded_sessions 是发生成交的交易日数量，filled_orders 是成交委托数量，"
                 "二者不是同一口径，勿把交易日数量写成交易笔数。"
+                "signal_impact 的天数只计调仓日。区分有模型输入、评分改变入选名单、移除整个舆情模块"
+                "改变名单；有输入不等于有预测价值，名单变化也不是收益因果证据。"
             )}, {"role": "user", "content": json.dumps(evidence, ensure_ascii=False)}]}
     if settings.llm_thinking_enabled:
         body.update(thinking={"type": "enabled"}, reasoning_effort=settings.llm_reasoning_effort)
@@ -318,14 +325,14 @@ def review_evidence(evidence: dict) -> dict:
             if not referenced.issubset(evidence):
                 raise ValueError("review_references_missing_evidence")
             return {"status": "completed", "model": settings.llm_model,
-                    "prompt_version": "evidence-review-v1", **review.model_dump(),
+                    "prompt_version": "evidence-review-v2", **review.model_dump(),
                     "usage": raw.get("usage", {}),
                     "duration_ms": round((time.monotonic() - started) * 1000)}
         except Exception as exc:
             if index + 1 < len(keys) and _can_retry_with_backup(exc):
                 continue
             return {"status": "unavailable", "model": None,
-                    "reason": type(exc).__name__, "prompt_version": "evidence-review-v1"}
+                    "reason": type(exc).__name__, "prompt_version": "evidence-review-v2"}
     return {"status": "unavailable", "model": None, "reason": "no_model_response"}
 
 
@@ -381,7 +388,9 @@ def run_practice(db: Session, request: PracticeRequest, task_id: int) -> Practic
         run.status = "blocked"
         run.result = {"evidence": {"data_quality": quality}, "decision": "repair_data_first"}
     else:
-        execution = node("execution", lambda: simulate_execution(snapshot, request))
+        execution = node("execution", lambda: simulate_execution(snapshot, request,
+                                                                 explain_signals=True))
+        impact = signal_impact(execution["signal_audit"])
         ablation = node("ablation", lambda: simulate_execution(snapshot, request,
                                                                use_sentiment=False))
         stress = node("stress", lambda: simulate_execution(snapshot, request, cost_multiplier=2))
@@ -410,7 +419,7 @@ def run_practice(db: Session, request: PracticeRequest, task_id: int) -> Practic
         if stress["metrics"]["total_return"] <= 0:
             reasons.append("double_cost_not_profitable")
         uplift = execution["metrics"]["total_return"] - ablation["metrics"]["total_return"]
-        if not usable_events or uplift <= 0:
+        if not impact["days_scores_changed_selection"] or uplift <= 0:
             reasons.append("ai_incremental_value_not_demonstrated")
         if walk is None:
             reasons.append("execution_walk_forward_not_requested")
@@ -425,7 +434,8 @@ def run_practice(db: Session, request: PracticeRequest, task_id: int) -> Practic
             "live_trading_approved": False,
         })
         evidence = {"data_quality": quality, "execution": execution["metrics"],
-                    "ablation": ablation["metrics"], "stress": stress["metrics"], "risk_gate": gate}
+                    "ablation": ablation["metrics"], "stress": stress["metrics"], "risk_gate": gate,
+                    "signal_impact": impact}
         if walk is not None:
             evidence["walk_forward"] = ({"status": "completed", "windows": len(walk["windows"]),
                                         **walk["execution"]["metrics"]}

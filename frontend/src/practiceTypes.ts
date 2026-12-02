@@ -1,4 +1,5 @@
 import type { RiskRow, UniverseMode } from './components/UniverseRisk'
+import type { SignalDecision, SignalImpact } from './components/SignalAudit'
 import type { StrategyParameters } from './types'
 
 export interface ExecutionPolicy {
@@ -51,6 +52,7 @@ interface ExecutionResult {
   ledger: (RiskRow & { date: string; cash: number; market_value: number; equity: number; positions: Record<string, number>; risk_stop: boolean })[]
   rejection_reasons: Record<string, number>
   corporate_actions?: Array<Record<string, string | number>>
+  signal_audit?: SignalDecision[]
 }
 
 export interface PracticeRun {
@@ -62,6 +64,7 @@ export interface PracticeRun {
     evidence: {
       data_quality: { passed: boolean; problems: string[]; sessions: number; coverage: Record<string, number>; membership_reports?: { date: string; eligible: string[]; total: number }[] }
       risk_gate?: { passed: boolean; reasons: string[]; ai_return_uplift: number; available_model_events: number; live_trading_approved: boolean }
+      signal_impact?: SignalImpact
     }
     execution?: ExecutionResult
     walk_forward?: {
